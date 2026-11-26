@@ -1,5 +1,11 @@
 # Порівняння Runner та Interface
 
+**Витрати смарагдів:** за рішенням користувача — виключно вручну. Автоматичну алхімію, скрині за смарагди та інші автоматичні витрати не переносимо; старі суперечливі записи нижче історичні.
+
+
+**Актуальний план:** див. `TODO.md`, розділ «Актуальний план перенесення — 26.11.2026». Окремий виконавець щоденних завдань не створюємо; фарм спорядження — останній. Старі суперечливі кроки нижче є історією.
+
+
 26.11.2026, Interface 3.6.9: за рішенням користувача видалено довідковий сценарій «Рекорд сили героїв». Старі записи сценарію більше не відображаються в деревах; решта акаунтних налаштувань зберігається. Браузерні тести 98/98, словники перевірено; у грі ще не перевірено. Runner не змінено. Наступний крок — продовження перенесення скриптів.
 
 26.11.2026, Interface 3.6.8: кнопка налаштувань відображається лише для скриптів із параметрами. Звичайний журнал зберігає підсумок дій або «Перевірено — немає дій»; проміжні стани не додаються, деталі помилок залишаються. Інформаційний HERO_POWER лише порівнює поточну сумарну силу з рекордною, інші сценарії від нього не залежать; рішення про вилучення за користувачем. Браузерні тести 98/98, словники перевірено; реальну гру ще не перевірено. Runner не змінено.
@@ -152,3 +158,40 @@ Interface 3.4.0: міньйони Асгарду перенесені окрем
 ### Interface 3.6.10: Titan Arena rewards
 
 HAR records a successful manual titanArenaFarmDailyReward claim: six thresholds, 1350 coins. It does not show earlier Interface execution or settings. Runner claims on battle completion; Interface previously skipped the claim on early exits. Added a standalone reward action and claims before battle prerequisites and after battles or tier completion. Empty results do not count as changes. Startup and autopilot require the user to add the action. Browser tests: 99/99; locales validated; the new implementation has not been tested in game. Runner was not changed. Next migration step: gear farming using the planner.
+
+
+Autopilot: a zero recheck interval means one successful execution per game day, including after reload; failed or interrupted work remains eligible for retry. The game day boundary uses nextDayTs, with nextServerDayTs as fallback; if neither is available the scheduler waits for a known boundary. Browser fixtures: 101/101; game validation remains outstanding. Runner is unchanged.
+
+Autopilot schedules each root script or root folder as one unit, with one interval and ordered nested scripts. A failed group remains eligible for retry; reload continuation keeps the group checkpoint pending. Browser fixtures: 104/104; live game validation remains outstanding. Runner unchanged.
+
+Startup and autopilot references now have independent persistent enabled flags for folders and scripts. A disabled folder suppresses descendants without changing their own flags. Browser fixtures: 105/105; live game validation remains outstanding. Runner unchanged.
+
+Persistent InterfaceTimerRegistry stores per-account script IDs, settings, deadlines and recurrence, serializes execution with automation, restores registered timers after reload, and retries failed executions. Future skill-upgrade and universal-battle scripts are not implemented or registered yet. Autopilot groups now retain member time boundaries. Browser fixtures: 108/108; real game scheduling and reload have not been tested. Runner unchanged.
+
+Restart action now exposes per-reference options to block when registered timers are active or earlier sequence actions failed. Restorable timers remain scheduled across reload by default. Automatic reloads have a one-minute loop guard, and skipped reloads record the reason. Browser fixtures: 110/110; actual game reload and restored timers remain unverified. Runner unchanged.
+
+Version 3.6.11 identifies the timer registry, autopilot tree and restart settings changes described above.
+
+Interface 3.6.12 fixes missing restart settings fields; browser UI test verifies the configure button, default values and per-reference persistence. Browser fixtures: 110/110; live game verification outstanding.
+
+User priority: migrate the remaining small Runner scripts and other functionality first; gear farming is the last migration stage. Current Runner daily quest actions still absent as standalone Interface scripts include hero skill upgrades, hero XP potions, elemental gift upgrades, alchemy, and hero gacha; Outland paid chests and Seer event game are also absent. Verify current Runner and the relevant Interface code before each migration; distinguish static findings from live-game validation. Guild statistics remain excluded by user decision.
+
+26.11.2026: користувач підтвердив виконання пункту про фільтрацію пошти й завдань та перевірку в грі подарунків, безкоштовних стадій, скринь, обмінів, покупок, покращень і наборів енергії за переліком у розмові. Дерева працюють; таймери ще не перевіряв. Окремі непідтверджені перевірки збору завдань, перепустки та престижу залишаються в TODO.
+
+Interface 3.6.14: додано спільні палітри героїв, титанів і вихованців з відкладеним завантаженням портретів, параметрами розміру та колонок, підписом, вибором і порядком для сценарію. Додано HERO_SKILLS з вибором героїв, лімітами й повторенням у реєстрі таймерів. HAR doall підтверджує heroUpgradeSkill({heroId,skill}) та успішну відповідь response:null; три покращення супроводжувалися зменшенням refillable id 2 на три. Вартість оцінюється формулою Runner, точність резерву золота в грі не підтверджено. Портрети титанів/вихованців, реальну прокачку та відновлення таймера в грі не перевірено. Runner не змінювався.
+
+Interface 3.6.14 browser fixtures: 115/115, including palette ordering/selection, the settings UI registering and disabling a timer, null-response skill confirmation, cancellation, and scheduled execution after registry reconstruction. These are fixtures, not a live-game skill upgrade or actual browser reload.
+
+Interface 3.6.15: added independent InterfaceHero, InterfaceTitan and InterfacePet model classes with snapshot properties, identity-preserving refresh and delegated image lookup. They are not yet connected to the existing palette or scripts. Browser fixtures 118/118; real game properties and titan/pet image metadata remain unverified. Runner unchanged.
+
+Interface 3.6.16: hero palette is populated from heroGetAll as InterfaceHero instances, ordered initially by power as in Runner gear farming. Existing instances are refreshed in place; hero portraits are requested through each hero. Titan and pet palettes were not migrated in this step. Browser fixtures 119/119; real game portraits and the populated palette are not yet verified. Runner unchanged.
+
+Interface 3.6.17: palette stores existing units in a sparse array indexed by game ID; display order is separate so reordering does not change ID lookup. Hero refresh preserves the array and existing instances. Browser fixtures 120/120; real-game validation remains outstanding.
+
+Interface 3.6.18: added InterfaceCollection and empty constant hero, titan and pet collection instances; population and integration are a separate step. Browser fixtures 121/121. Runner unchanged.
+
+Interface 3.6.19: InterfaceCollection.refresh reads its unit type with one RPC and reconciles instances by ID; invalid or stale responses do not replace current data. Not connected to the palette or invoked at startup yet. Browser fixtures 123/123; live game validation pending. Runner unchanged.
+
+Interface 3.6.20: removed the unused InterfaceCollection.add method; refresh populates the ID-indexed array. Browser fixtures 123/123; live-game validation pending.
+
+Interface 3.6.21: existing background palette preparation fills hero, titan and pet collections sequentially while no script or pending continuation is running, then preloads portraits. Hero palette shares the hero collection; failures in one collection do not prevent loading the others. Browser fixtures 124/124; real game validation pending. Runner unchanged.

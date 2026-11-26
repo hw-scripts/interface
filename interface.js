@@ -303,6 +303,20 @@
             return this.config?.[section]?.[id] ?? null;
         }
 
+        async getUnitIconUrl(kind, id) {
+            const library = this.#game.lib;
+            const reference = library?.[kind]?.[id]?.iconAssetTexture;
+            if (!reference) return '';
+            const texture = String(reference), separator = texture.lastIndexOf(':');
+            if (separator > 0 || kind === 'hero') {
+                this.#images ??= new GameImages();
+                const atlas = separator > 0 ? texture.slice(0, separator) : 'hero_icons_only/hero_icons_only.xml';
+                const name = separator >= 0 ? texture.slice(separator + 1) : texture.slice(texture.lastIndexOf('/') + 1);
+                return this.#images.get(atlas, name);
+            }
+            return this.getUrl(texture);
+        }
+
         async getAvatarUrl(avatarId) {
             const [library] = await Promise.all([this.#game.libraryReady, this.ready]);
             const avatar = library.playerAvatar?.[avatarId];
@@ -1883,7 +1897,7 @@
         }
     };
     const reportScript = (section, key, detail, options = {}) => {
-        const text = `${scriptText(key)}${detail == null ? '' : `: ${detail}`}`;
+        const text = `${scriptText(key)}${detail == null ? '' : `: ${typeof detail === 'string' && detail.startsWith('SCRIPT_') ? scriptText(detail) : detail}`}`;
         scriptReports.set(section, text);
         for (const status of panelBody.querySelectorAll(`[data-interface-status="${section}"]`)) status.textContent = ` (${text})`;
         const entry = { ...options, id: options.id ?? Symbol() };
@@ -1893,7 +1907,7 @@
             const progress = logProgress.get(section);
             const noAction = automation.lastResult?.changed === false && ['SCRIPT_DONE', 'SCRIPT_NOTHING_TO_COLLECT', 'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED'].includes(key);
             const summary = [...(progress?.results?.values() || [])].join('; ');
-            const result = noAction ? I18N('SCRIPT_CHECKED_NO_ACTION') : key === 'SCRIPT_DONE' || key === 'SCRIPT_NOTHING_TO_COLLECT' && automation.lastResult?.changed ? summary || progress?.last || text : text;
+            const result = noAction ? I18N('SCRIPT_CHECKED_NO_ACTION') : key === 'SCRIPT_DONE' || key === 'SCRIPT_RESTART_SKIPPED' || key === 'SCRIPT_NOTHING_TO_COLLECT' && automation.lastResult?.changed ? summary || progress?.last || text : text;
             const diagnostic = options.error ? [options.error.rpcMethod && `RPC: ${options.error.rpcMethod}`,
                 options.error.rpcErrorName && `RPC error: ${options.error.rpcErrorName}`,
                 options.error.httpStatus && `HTTP: ${options.error.httpStatus}`,
@@ -1908,7 +1922,7 @@
         } else if (key !== 'SCRIPT_RUNNING' && !options.pending) {
             const progress = logProgress.get(section) || { last: '', results: new Map() };
             progress.last = text;
-            if (/COLLECTED|SENT|OPENED|RAIDED|CHEST|BOUGHT|UPGRADED|EXCHANGE_COINS|_DONE|GIFT_AMOUNT|GIFT_COLLECTED/.test(key)) progress.results.set(key, text);
+            if (/COLLECTED|SENT|OPENED|RAIDED|CHEST|BOUGHT|UPGRADED|EXCHANGE_COINS|_DONE|GIFT_AMOUNT|GIFT_COLLECTED|RESTART_BLOCKED/.test(key)) progress.results.set(key, text);
             logProgress.set(section, progress);
         }
     };
@@ -1923,14 +1937,87 @@
         panelBody.append(wrapper);
         return input;
     };
+    const paletteData = new Map(), paletteImages = new Map();
+    let refreshHeroPalette = false;
+    const paletteUnits = kind => {
+        const collection = paletteData.get(kind);
+        return collection ? Object.values(collection) : [];
+    };
+    const paletteKinds = [['hero', interfaceHeroes], ['titan', interfaceTitans], ['pet', interfacePets]];
+    const paletteIdle = () => Boolean(gameApi.headers && theGame.lib && !automation.running && !pilot?.running &&
+        !pilot?.state?.pending && !automation.timers?.running);
+    const preparePalettes = async () => {
+        if (!paletteIdle()) { setTimeout(preparePalettes, 2000); return; }
+        try {
+            for (const [kind, collection] of paletteKinds) {
+                if (!paletteIdle()) break;
+                if (!paletteData.has(kind) || kind === 'hero' && refreshHeroPalette) {
+                    try {
+                        await collection.refresh({ api: automation.api, assets: gameAssets });
+                        paletteData.set(kind, collection);
+                        if (kind === 'hero') refreshHeroPalette = false;
+                    } catch (error) { console.warn('Unable to load unit collection:', kind, error); }
+                }
+                await new Promise(resolve => setTimeout(resolve, 250));
+            }
+            for (const [kind] of paletteKinds) {
+                if (!paletteIdle()) break;
+                for (const unit of paletteUnits(kind)) {
+                    if (!paletteIdle()) break;
+                    const key = `${kind}:${unit.id}`;
+                    if (!paletteImages.has(key)) {
+                        try { paletteImages.set(key, await unit.getImageUrl()); }
+                        catch { paletteImages.set(key, ''); }
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
+            }
+        } catch (error) { console.warn('Unable to prepare unit palettes', error); }
+        if (refreshHeroPalette || paletteKinds.some(([kind]) => !paletteData.has(kind) || paletteUnits(kind).some(unit => !paletteImages.has(`${kind}:${unit.id}`))))
+            setTimeout(preparePalettes, 5000);
+        else setTimeout(() => { refreshHeroPalette = true; paletteData.delete('titan'); paletteData.delete('pet'); void preparePalettes(); }, 300000);
+    };
+    setTimeout(preparePalettes, 2000);
+    automation.unitPalettes = {
+        ready: kind => paletteData.has(kind),
+        create: (kind, options = {}) => {
+            const Type = { hero: InterfaceHeroPalette, titan: InterfaceTitanPalette, pet: InterfacePetPalette }[kind];
+            if (!Type || !paletteData.has(kind)) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+            const palette = new Type({ ...options, collection: paletteData.get(kind) });
+            for (const unit of paletteUnits(kind)) palette.images.set(unit.id, paletteImages.get(`${kind}:${unit.id}`) || '');
+            return palette;
+        }
+    };
     const showScriptSettings = (section, reference = null, kind = null) => {
         openPanel(`${I18N(`NAV_${section}`)} — ${I18N('SCRIPT_CONFIGURE')}`, true);
         const settings = reference ? { ...automation.settings(section), ...reference.settings } : automation.settings(section);
         const inputs = {};
         for (const [name, initial] of Object.entries(automation.definitions[section].fields))
-            inputs[name] = settingInput(I18N(section === 'BOSS' && name === 'battles'
-                ? 'SCRIPT_OPTION_OUTLANDBATTLES' : `SCRIPT_OPTION_${name.toUpperCase()}`),
-                typeof initial === 'number' ? 'number' : typeof initial === 'string' ? 'text' : 'checkbox', typeof initial === 'boolean' ? settings[name] === true : settings[name], section === 'HERO_UPGRADE' || section === 'ITEM_EXCHANGE' || section === 'ENERGY_BOXES' || section === 'TITAN_ARENA' || section === 'ADVENTURE' || section === 'ADVENTURE_SOLO' || name === 'limit' ? 0 : 1);
+            inputs[name] = settingInput(I18N(section === 'BOSS' && name === 'battles' ? 'SCRIPT_OPTION_OUTLANDBATTLES'
+                : section === 'HERO_SKILLS' && name === 'reserveGold' ? 'SCRIPT_OPTION_SKILLSRESERVEGOLD' : `SCRIPT_OPTION_${name.toUpperCase()}`),
+                typeof initial === 'number' ? 'number' : typeof initial === 'string' ? 'text' : 'checkbox', typeof initial === 'boolean' ? settings[name] === true : settings[name], section === 'HERO_UPGRADE' || section === 'HERO_SKILLS' || section === 'ITEM_EXCHANGE' || section === 'ENERGY_BOXES' || section === 'TITAN_ARENA' || section === 'ADVENTURE' || section === 'ADVENTURE_SOLO' || name === 'limit' ? 0 : 1);
+        if (section === 'HERO_SKILLS') {
+            inputs.heroIds.parentElement.hidden = true; inputs.heroOrder.parentElement.hidden = true;
+            const choose = document.createElement('button'); choose.type = 'button'; choose.textContent = I18N('SCRIPT_CHOOSE_HEROES');
+            choose.addEventListener('click', () => {
+                const units = paletteData.get('hero');
+                if (!units) { choose.textContent = I18N('SCRIPT_LIBRARY_NOT_READY'); return; }
+                const split = value => String(value || '').split(/[^0-9]+/).filter(Boolean);
+                const palette = automation.unitPalettes.create('hero', { order: split(inputs.heroOrder.value), selected: split(inputs.heroIds.value),
+                    size: 64, columns: 6, title: I18N('SCRIPT_CHOOSE_HEROES'), confirm: I18N('SCRIPT_SAVE'), cancel: I18N('BTN_CANCEL'),
+                    onReorder: result => {
+                        const selected = new Set(split(inputs.heroIds.value).map(Number));
+                        const changed = { heroOrder: result.order.join(','), heroIds: result.order.filter(id => selected.has(id)).join(',') };
+                        inputs.heroOrder.value = changed.heroOrder; inputs.heroIds.value = changed.heroIds;
+                        if (reference) references.update(kind, reference.id, changed); else automation.save(section, changed);
+                        const id = reference ? `hero-skills:${kind}:${reference.id}` : 'hero-skills:manual';
+                        const timer = automation.timers?.list().find(item => item.id === id);
+                        if (timer) automation.timers.register({ ...timer, settings: { ...timer.settings, ...changed } });
+                    },
+                    overlay: hero => hero.properties.level ?? '', onConfirm: result => { inputs.heroOrder.value = result.order.join(','); inputs.heroIds.value = result.selected.join(','); } });
+                palette.open();
+            }); panelBody.append(choose);
+        }
         if (!Object.keys(inputs).length) { const note = document.createElement('p'); note.textContent = I18N('SCRIPT_NO_SETTINGS'); panelBody.append(note); }
         if (section === 'HERO_UPGRADE') {
             const note = document.createElement('p');
@@ -1942,7 +2029,15 @@
                 !Number.isSafeInteger(Number(input.value)) || Number(input.value) < 0)) return;
             const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) =>
                 [name, input.type === 'number' ? Number(input.value) : input.type === 'checkbox' ? input.checked : input.value]));
-            if (reference) references.update(kind, reference.id, values); else automation.save(section, values);
+            if (section === 'HERO_SKILLS') {
+                const id = reference ? `hero-skills:${kind}:${reference.id}` : 'hero-skills:manual';
+                const minutes = Number(values.repeatMinutes);
+                if (!Number.isSafeInteger(minutes) || minutes < 0 || !Number.isSafeInteger(Number(values.maxUpgrades)) || Number(values.maxUpgrades) < 1 || Number(values.maxUpgrades) > 100 ||
+                    !Number.isSafeInteger(Number(values.reserveGold)) || Number(values.reserveGold) < 0 || !Number.isSafeInteger(Number(values.targetSkillLevel)) || Number(values.targetSkillLevel) < 0) return;
+                if (reference) references.update(kind, reference.id, values); else automation.save(section, values);
+                if (minutes > 0 && values.heroIds) automation.timers.register({ id, section, settings: values, at: Date.now() + minutes * 60000, intervalMs: minutes * 60000, enabled: !reference || references.active(kind).some(item => item.id === reference.id) });
+                else automation.timers.remove(id);
+            } else if (reference) references.update(kind, reference.id, values); else automation.save(section, values);
             showSection(kind || 'scripts');
         };
         cancelPanel = () => showSection(kind || 'scripts');
@@ -2017,13 +2112,23 @@
     }
     pilot = new InterfaceAutopilot(automation, userStorage, {
         execute: entry => typeof entry === 'object' ? runScript(entry.section, null, null, true, entry.settings) : runScript(entry, null, null, true),
-        sections: () => references.entries('autopilot'),
+        sections: () => references.scheduled('autopilot'),
         ready: () => Boolean(gameApi.headers && theGame.lib),
         userInfo: () => memoryStorage.memoryStorage.user.info,
         changed: () => {
             sequenceRunning = pilot.running;
             refreshRunButtons();
         }
+    });
+    automation.timers = new InterfaceTimerRegistry(userStorage, {
+        execute: async item => {
+            if (!automation.definitions[item.section] || automation.definitions[item.section].endsSequence) return false;
+            const completed = await runScript(item.section, null, null, true, item.settings);
+            if (!completed && item.section === 'HERO_SKILLS' && automation.lastError?.message === 'SCRIPT_SKILLS_NOT_CONFIRMED')
+                automation.timers.setEnabled(item.id, false);
+            return completed;
+        },
+        ready: () => Boolean(gameApi.headers && theGame.lib && !pilot.running && !pilot.state.pending && !automation.running)
     });
     const runSequence = sections => pilot.run(sections, 'manual_explicit');
     if (!pilot.state.pending && references.entries('startup').length) {
@@ -2142,11 +2247,16 @@
                 item.addEventListener('dragstart', event => { if (event.target.closest('button, input, select')) { event.preventDefault(); return; } dragged = entry.id; event.dataTransfer.setData('text/plain', entry.id); });
                 item.addEventListener('dragover', event => { if (dragged) event.preventDefault(); });
                 item.addEventListener('drop', event => { if (dragged) { event.preventDefault(); references.move(id, dragged, entry.id); showSection(id); dragged = null; } });
+                const toggleEnabled = document.createElement('input'); toggleEnabled.type = 'checkbox';
+                toggleEnabled.checked = entry.enabled !== false;
+                toggleEnabled.setAttribute('aria-label', I18N('SCRIPT_INCLUDE_SEQUENCE'));
+                toggleEnabled.addEventListener('change', () => references.setEnabled(id, entry.id, toggleEnabled.checked));
+                item.append(toggleEnabled);
                 const folderName = entry.names?.[i18n.language] || (entry.sourceId ? manualFolderLabel(entry.sourceId) : '') || entry.name || I18N(entry.nameKey || 'SCRIPT_SEQUENCE_NAME');
                 const name = document.createElement('span'); name.className = 'interface-script-name'; name.textContent = entry.folder ? folderName : I18N(`NAV_${entry.section}`); item.append(name);
-                if (id === 'autopilot' && !entry.folder) {
-                    const input = document.createElement('input'); input.type = 'number'; input.min = '1'; input.step = '1'; input.value = autopilotDraft.intervals[entry.id] ?? 5; input.title = I18N('AUTOPILOT_INTERVAL');
-                    input.addEventListener('input', () => { autopilotDraft.intervals[entry.id] = Math.max(1, Number(input.value) || 5); });
+                if (id === 'autopilot' && !entry.parent) {
+                    const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.step = '1'; input.value = autopilotDraft.intervals[entry.id] ?? 5; input.title = I18N('AUTOPILOT_INTERVAL');
+                    input.addEventListener('input', () => { autopilotDraft.intervals[entry.id] = input.value === '' ? 5 : Math.max(0, Number(input.value)); });
                     inputs[entry.id] = input; item.append(input);
                 }
                 if (entry.folder) {
@@ -2155,7 +2265,8 @@
                     const run = treeIcon('▶', I18N('SCRIPT_RUN_CONFIGURED'), () => {
                         const descendants = new Set([entry.id]); let changed;
                         do { changed = false; for (const value of references.list(id)) if (descendants.has(value.parent) && !descendants.has(value.id)) { descendants.add(value.id); changed = true; } } while (changed);
-                        void pilot.run(references.entries(id).filter(value => descendants.has(value.id)), 'manual_explicit');
+                        const selected = id === 'autopilot' && !entry.parent ? references.scheduled(id).find(value => value.id === entry.id) : null;
+                        void pilot.run(selected ? [selected] : references.entries(id).filter(value => descendants.has(value.id)), 'manual_explicit');
                     }); run.classList.add('interface-run'); item.append(run);
                     if (treeOpen.has(entry.id)) {
                         const edit = document.createElement('div'); edit.className = 'interface-folder-edit'; edit.style.flexBasis = '100%';
@@ -2174,13 +2285,13 @@
             list.addEventListener('dragover', event => { if (dragged && event.target === list) event.preventDefault(); });
             list.addEventListener('drop', event => { if (dragged && event.target === list) {
                 event.preventDefault(); const items = references.list(id), item = items.find(value => value.id === dragged);
-                if (item) { delete item.parent; references.save(id, items); showSection(id); } dragged = null;
+                if (item) { delete item.parent; references.save(id, items); references.syncTimers(id); showSection(id); } dragged = null;
             } });
             panelBody.append(list);
             savePanel = () => {
                 if (id === 'autopilot') {
                     pilot.configure({ enabled: enabled.checked, idleMinutes: Number(idle.value),
-                        intervals: { ...autopilotDraft.intervals, ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, Number(input.value)])) } });
+                        intervals: { ...autopilotDraft.intervals, ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value === '' ? 5 : Math.max(0, Number(input.value))])) } });
                     autopilotDraft = null;
                 }
                 returnToMenu();

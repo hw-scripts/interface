@@ -455,9 +455,9 @@
         "ru": "Неактивность до запуска, мин (минимум 5)"
     },
     "AUTOPILOT_INTERVAL": {
-        "en": "recheck interval, minutes",
-        "uk": "інтервал повторної перевірки, хв",
-        "ru": "интервал повторной проверки, мин"
+        "en": "Recheck interval, min (0 = once per game day)",
+        "uk": "Інтервал повторної перевірки, хв (0 = раз на ігрову добу)",
+        "ru": "Интервал повторной проверки, мин (0 = раз за игровой день)"
     },
     "AUTOPILOT_DESCRIPTION": {
         "en": "Runs the selected scripts in list order. Completed scripts are skipped until their next time boundary. Daily actions use game day boundaries; other scripts also use recheck intervals and expedition end times. Keyboard or mouse activity returns control to the player. Progress survives restarts.",
@@ -3585,5 +3585,21 @@
         "uk": "Отримано подарунків Community",
         "en": "Community gifts collected",
         "ru": "Получено подарков Community"
-    }
+    },
+    "SCRIPT_OPTION_BLOCKPENDINGTIMERS": {"en": "Do not restart while scheduled timers are active", "uk": "Не перезапускати, поки є активні таймери", "ru": "Не перезапускать, пока есть активные таймеры"},
+    "SCRIPT_OPTION_BLOCKONERRORS": {"en": "Do not restart after sequence errors", "uk": "Не перезапускати після помилок послідовності", "ru": "Не перезапускать после ошибок последовательности"},
+    "SCRIPT_RESTART_BLOCKED": {"en": "Restart skipped", "uk": "Перезапуск пропущено", "ru": "Перезапуск пропущен"},
+    "SCRIPT_RESTART_SKIPPED": {"en": "Restart skipped", "uk": "Перезапуск пропущено", "ru": "Перезапуск пропущен"},
+    "SCRIPT_RESTART_PREVIOUS_ERRORS": {"en": "Earlier action failed", "uk": "Попередня дія завершилася з помилкою", "ru": "Предыдущее действие завершилось ошибкой"},
+    "SCRIPT_RESTART_COOLDOWN": {"en": "Restarted less than a minute ago", "uk": "Перезапуск був менш ніж хвилину тому", "ru": "Перезапуск был меньше минуты назад"},
+    "NAV_HERO_SKILLS": {"en": "Hero skills", "uk": "Навички героїв", "ru": "Навыки героев"},
+    "SCRIPT_CHOOSE_HEROES": {"en": "Choose and order heroes", "uk": "Обрати та впорядкувати героїв", "ru": "Выбрать и упорядочить героев"},
+    "SCRIPT_OPTION_HEROIDS": {"en": "Selected heroes", "uk": "Обрані герої", "ru": "Выбранные герои"},
+    "SCRIPT_OPTION_HEROORDER": {"en": "Hero order", "uk": "Порядок героїв", "ru": "Порядок героев"},
+    "SCRIPT_OPTION_MAXUPGRADES": {"en": "Maximum upgrades per run", "uk": "Максимум покращень за запуск", "ru": "Максимум улучшений за запуск"},
+    "SCRIPT_OPTION_TARGETSKILLLEVEL": {"en": "Target skill level (0 = hero level)", "uk": "Цільовий рівень навички (0 = рівень героя)", "ru": "Целевой уровень навыка (0 = уровень героя)"},
+    "SCRIPT_OPTION_REPEATMINUTES": {"en": "Repeat every N minutes (0 = off)", "uk": "Повторювати кожні N хвилин (0 = вимкнено)", "ru": "Повторять каждые N минут (0 = выключено)"},
+    "SCRIPT_SKILLS_NOT_CONFIRMED": {"en": "Hero skill upgrade could not be confirmed", "uk": "Не вдалося підтвердити покращення навички героя", "ru": "Не удалось подтвердить улучшение навыка героя"},
+    "SCRIPT_SKILLS_UPGRADED": {"en": "Hero skills upgraded", "uk": "Покращено навичок героїв", "ru": "Улучшено навыков героев"},
+    "SCRIPT_OPTION_SKILLSRESERVEGOLD": {"en": "Gold reserve (estimated skill cost)", "uk": "Резерв золота (вартість навички орієнтовна)", "ru": "Резерв золота (стоимость навыка ориентировочная)"}
 }

@@ -306,15 +306,21 @@ class InterfaceAutomation {
                 fields: { targetActivity: 2000, itemReserves: '200/200/200/200/200/200/200' },
                 run: (settings, report, token) => this.exchangeItems(settings, report, token)
             },
+            HERO_SKILLS: {
+                fields: { heroIds: '', heroOrder: '', maxUpgrades: 3, reserveGold: 0, targetSkillLevel: 0, repeatMinutes: 0 },
+                run: (settings, report, token) => this.upgradeHeroSkills(settings, report, token)
+            },
             HERO_UPGRADE: {
                 fields: { energyBudget: 0, reserveEnergy: 0, reserveGold: 0 },
                 run: (settings, report, token) => new InterfaceHeroUpgrade(this.api).run(settings, report, token)
             },
             RESTART: {
-                fields: {},
+                fields: { blockPendingTimers: false, blockOnErrors: true },
                 endsSequence: true,
                 run: (settings, report, token) => {
                     if (!this.mutationRevision) return 'SCRIPT_NOTHING_TO_COLLECT';
+                    const blocked = this.restartBlockReason(settings);
+                    if (blocked) { report('SCRIPT_RESTART_BLOCKED', blocked); return 'SCRIPT_RESTART_SKIPPED'; }
                     if (!token.stopped) window.location.reload();
                 }
             }
@@ -360,12 +366,64 @@ class InterfaceAutomation {
         this.storage.set(`script:${section}`, JSON.stringify({ ...this.settings(section), ...settings }));
     }
 
+    async upgradeHeroSkills(settings, report, token) {
+        const ids = String(settings.heroIds ?? '').split(/[^0-9]+/).filter(Boolean).map(Number);
+        const maximum = Number(settings.maxUpgrades), reserve = Number(settings.reserveGold), target = Number(settings.targetSkillLevel);
+        if (![maximum, reserve, target].every(Number.isSafeInteger) || maximum < 1 || maximum > 100 || reserve < 0 || target < 0)
+            throw new Error('SCRIPT_UPGRADE_INVALID_LIMIT');
+        if (!ids.length) return 'SCRIPT_NOTHING_TO_COLLECT';
+        const skillLibrary = this.game.lib?.skill;
+        if (!skillLibrary) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        let done = 0;
+        while (!token.stopped && done < maximum) {
+            const heroes = await this.api.call('heroGetAll');
+            if (token.stopped) return;
+            const user = await this.api.call('userGetInfo');
+            if (token.stopped) return;
+            const gold = Number(user?.gold), points = user?.refillable?.find(item => Number(item.id) === 2);
+            if (!Number.isFinite(gold) || !points || !Number.isFinite(Number(points.amount))) throw new Error('SCRIPT_API_ERROR');
+            if (Number(points.amount) < 1) break;
+            let choice;
+            for (const heroId of ids) {
+                const hero = heroes?.[heroId];
+                if (!hero || !hero.skills || !Number.isFinite(Number(hero.level))) continue;
+                for (const [id, current] of Object.entries(hero.skills)) {
+                    const tier = Number(skillLibrary[id]?.tier), level = Number(current);
+                    if (!Number.isInteger(tier) || tier < 1 || tier > 4 || !Number.isInteger(level) || level < 0 ||
+                        Number(hero.color) < [1, 2, 4, 7][tier - 1] || level >= Number(hero.level) || target > 0 && level >= target) continue;
+                    const price = Math.ceil(573 * level ** 0.9 + level ** 2.379);
+                    if (Number.isFinite(price) && gold - price >= reserve) { choice = { heroId, tier, skillId: id, level }; break; }
+                }
+                if (choice) break;
+            }
+            if (!choice || token.stopped) break;
+            await this.api.call('heroUpgradeSkill', { heroId: choice.heroId, skill: choice.tier });
+            this.mutationRevision++; // A successful RPC can return null; the game confirms it by re-reading the hero.
+            if (token.stopped) return;
+            const updated = await this.api.call('heroGetAll');
+            if (token.stopped) return;
+            if (Number(updated?.[choice.heroId]?.skills?.[choice.skillId]) <= choice.level ||
+                !Number.isFinite(Number(updated?.[choice.heroId]?.skills?.[choice.skillId]))) throw new Error('SCRIPT_SKILLS_NOT_CONFIRMED');
+            report('SCRIPT_SKILLS_UPGRADED', ++done);
+        }
+        if (!done) return 'SCRIPT_NOTHING_TO_COLLECT';
+    }
+
+    restartBlockReason(settings) {
+        const context = this.restartContext ?? {};
+        if (settings.blockOnErrors !== false && context.hasErrors) return 'SCRIPT_RESTART_PREVIOUS_ERRORS';
+        if (context.cooldown) return 'SCRIPT_RESTART_COOLDOWN';
+        const pending = settings.blockPendingTimers === true ? this.timers?.list().filter(item => item.enabled !== false) ?? [] : [];
+        return pending.length ? pending.map(item => item.section).join(', ') : null;
+    }
+
     async run(section, report, overrideSettings = null) {
         if (this.running) throw new Error('SCRIPT_ALREADY_RUNNING');
         const token = { stopped: false, section };
         this.running = token;
         this.boundaries = [];
         this.lastResult = null;
+        this.lastError = null;
         this.rewardFailures = [];
         const initialRevision = this.mutationRevision;
         try {
@@ -376,6 +434,7 @@ class InterfaceAutomation {
                 boundaries: this.boundaries, stopped: token.stopped, changed: this.mutationRevision !== initialRevision };
             report(token.stopped ? 'SCRIPT_STOPPED' : outcome || 'SCRIPT_DONE', undefined, { final: true });
         } catch (error) {
+            this.lastError = error;
             if (!token.stopped) throw error;
             this.lastResult = { completed: false, boundaries: this.boundaries, stopped: true };
             report('SCRIPT_STOPPED');
@@ -669,6 +728,7 @@ class InterfaceAutomation {
         if (!cost || typeof cost !== 'object' || Array.isArray(cost) || !Object.keys(cost).length) return null;
         const entries = [];
         for (const [type, value] of Object.entries(cost)) {
+            if (/^(starmoney|emeralds?)$/i.test(type)) return null;
             if (value && typeof value === 'object' && !Array.isArray(value)) {
                 if (!Object.keys(value).length) return null;
                 for (const [id, amount] of Object.entries(value)) {
@@ -1383,7 +1443,7 @@ class InterfaceMenuTree {
         const number = Math.max(0, ...Object.values(this.folderNumbers()).map(Number)) + 1;
         const numbers = this.folderNumbers(); numbers[id] = number;
         this.storage.set('sequenceNumbers:v1', JSON.stringify(numbers));
-        this.folders.add(id); destination.children.push({ id, children: [] }); this.save();
+        this.folders.add(id); destination.children.unshift({ id, children: [] }); this.save();
         return id;
     }
     folderNumbers() { try { return JSON.parse(this.storage.get('sequenceNumbers:v1')) || {}; } catch { return {}; } }
@@ -1522,8 +1582,49 @@ class InterfaceScriptReferences {
         visit(null); for (const item of items) if (!seen.has(item.id)) result.push(item);
         return result;
     }
-    entries(kind) { return this.ordered(kind).filter(item => !item.folder); }
-    addFolder(kind, name, parent = null) { const items = this.list(kind), id = crypto.randomUUID(); items.push({ id, folder: true, name, ...(parent ? { parent } : {}) }); this.save(kind, items); return id; }
+    active(kind) {
+        const items = this.ordered(kind), byId = new Map(items.map(item => [item.id, item]));
+        return items.filter(item => {
+            let current = item; const seen = new Set();
+            while (current && !seen.has(current.id)) {
+                if (current.enabled === false) return false;
+                seen.add(current.id); current = byId.get(current.parent);
+            }
+            return true;
+        });
+    }
+    entries(kind) { return this.active(kind).filter(item => !item.folder); }
+    setEnabled(kind, id, enabled) {
+        const items = this.list(kind), item = items.find(value => value.id === id);
+        if (item) { item.enabled = enabled === true; this.save(kind, items); this.syncTimers(kind); }
+    }
+    syncTimers(kind) {
+        const timers = this.automation.timers;
+        if (!timers) return;
+        const active = new Set(this.active(kind).map(item => item.id));
+        for (const item of this.list(kind)) if (item.section === 'HERO_SKILLS')
+            timers.setEnabled(`hero-skills:${kind}:${item.id}`, active.has(item.id));
+    }
+    scheduled(kind) {
+        const items = this.active(kind), byId = new Map(items.map(item => [item.id, item]));
+        const roots = items.filter(item => !item.parent);
+        return roots.map(root => {
+            if (!root.folder) return root;
+            const children = items.filter(item => {
+                if (item.folder) return false;
+                let parent = item.parent;
+                const seen = new Set();
+                while (parent && !seen.has(parent)) {
+                    if (parent === root.id) return true;
+                    seen.add(parent); parent = byId.get(parent)?.parent;
+                }
+                return false;
+            });
+            return { ...root, children };
+        });
+    }
+
+    addFolder(kind, name, parent = null) { const items = this.list(kind), id = crypto.randomUUID(); items.unshift({ id, folder: true, name, ...(parent ? { parent } : {}) }); this.save(kind, items); return id; }
     renameFolder(kind, id, language, name) { const items = this.list(kind), folder = items.find(item => item.id === id && item.folder); if (folder) { (folder.names ??= {})[language] = name.trim(); this.save(kind, items); } }
     add(kind, section) {
         const items = this.list(kind);
@@ -1554,7 +1655,7 @@ class InterfaceScriptReferences {
             if (!entry) { const { enabled, ...settings } = this.automation.settings(section); entry = { id: crypto.randomUUID(), section, settings }; }
             place(entry, parent); return entry;
         };
-        copy(root); this.save(kind, items); return opened;
+        copy(root); this.save(kind, items); this.syncTimers(kind); return opened;
     }
     update(kind, id, settings) {
         const items = this.list(kind), item = items.find(value => value.id === id);
@@ -1565,6 +1666,8 @@ class InterfaceScriptReferences {
         let changed; do { changed = false; for (const item of items) if (item.parent && descendants.has(item.parent) && !descendants.has(item.id)) { descendants.add(item.id); changed = true; } } while (changed);
         for (const item of items) if (descendants.has(item.id)) delete item.parent;
         this.save(kind, items.filter(item => item.id !== id));
+        this.automation.timers?.remove(`hero-skills:${kind}:${id}`);
+        this.syncTimers(kind);
     }
     move(kind, id, target) {
         const items = this.list(kind), from = items.findIndex(item => item.id === id), to = items.findIndex(item => item.id === target);
@@ -1578,5 +1681,6 @@ class InterfaceScriptReferences {
             items.splice(from, 1); items.splice(items.indexOf(targetItem), 0, item);
         }
         this.save(kind, items);
+        this.syncTimers(kind);
     }
 }

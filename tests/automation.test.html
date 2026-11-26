@@ -5,6 +5,8 @@
 <script src="../battle-calculator.js"></script>
 <script src="../dungeon.js"></script>
 <script src="../hero-upgrade.js"></script>
+<script src="../game-units.js"></script>
+<script src="../unit-palette.js"></script>
 <script src="../battle-scripts.js"></script>
 <script src="../seasonal-gifts.js"></script>
 <script src="../energy-boxes.js"></script>
@@ -38,6 +40,7 @@
         const tree = engine.menuTree = new InterfaceMenuTree(engine, storage, sections, []);
         const allBefore = new Set(tree.scripts.values());
         const folder = tree.addFolder();
+        assert(tree.find('scripts').children[0].id === folder);
         tree.renameFolder(folder, 'uk', 'Моя папка');
         assert(tree.move('tower', folder));
         const restored = new InterfaceMenuTree(engine, storage, sections, []);
@@ -58,6 +61,7 @@
         assert(refs.entries('startup')[0].settings.battles === false);
         assert(refs.entries('autopilot')[0].settings.battles === true && engine.settings('TOWER').battles === true);
         refs.addFolder('startup', 'group');
+        assert(refs.ordered('startup')[0].folder);
         const group = refs.list('startup').find(item => item.folder);
         refs.move('startup', startup.id, group.id);
         assert(refs.entries('startup')[0].parent === group.id);
@@ -87,6 +91,31 @@
         await pilot.run(refs.entries('autopilot'), 'startup');
         equal(calls, [a.id, b.id, a.id, b.id]);
         pilot.dispose();
+    });
+    await test('startup and autopilot keep independent enabled states for folders and scripts', () => {
+        const { engine, storage } = fixture();
+        const refs = new InterfaceScriptReferences(engine, storage);
+        for (const kind of ['startup', 'autopilot']) {
+            const folder = refs.addFolder(kind, 'root');
+            const child = refs.addFolder(kind, 'nested', folder);
+            const tower = refs.add(kind, 'TOWER'), boss = refs.add(kind, 'BOSS');
+            refs.move(kind, tower.id, folder); refs.move(kind, boss.id, child);
+            refs.setEnabled(kind, boss.id, false);
+            equal(refs.entries(kind).map(item => item.section), ['TOWER']);
+            equal(refs.scheduled(kind)[0].children.map(item => item.section), ['TOWER']);
+            refs.setEnabled(kind, folder, false);
+            equal(refs.entries(kind), []); equal(refs.scheduled(kind), []);
+            refs.setEnabled(kind, folder, true);
+            equal(refs.entries(kind).map(item => item.section), ['TOWER']);
+            refs.setEnabled(kind, boss.id, true);
+            refs.setEnabled(kind, child, false);
+            equal(refs.entries(kind).map(item => item.section), ['TOWER']);
+            const restored = new InterfaceScriptReferences(engine, storage);
+            assert(restored.list(kind).find(item => item.id === boss.id).enabled);
+            assert(restored.list(kind).find(item => item.id === child).enabled === false);
+            restored.setEnabled(kind, child, true);
+            equal(restored.entries(kind).map(item => item.section), ['BOSS', 'TOWER']);
+        }
     });
     await test('duplicate saved references keep first and archive existing settings', () => {
         const { engine, storage } = fixture();
@@ -406,6 +435,91 @@
         return { pilot, engine, storage, calls, executed, timers, dependencies,
             advance: milliseconds => { clock += milliseconds; }, now: () => clock };
     };
+    await test('registered timers survive reload, run sequentially and retain independent settings', async () => {
+        const { storage } = fixture(); let now = 1000000, available = true, handle = 0;
+        const calls = [], timers = new Map();
+        const deps = { now: () => now, ready: () => available,
+            execute: async item => { calls.push([item.id, item.settings]); return true; },
+            setTimer: (run, delay) => { timers.set(++handle, {run, delay}); return handle; },
+            clearTimer: id => timers.delete(id) };
+        let registry = new InterfaceTimerRegistry(storage, deps);
+        registry.register({id:'skills', section:'HERO_UPGRADE', settings:{levels:2}, at:now+60000, intervalMs:60000});
+        registry.register({id:'battle', section:'BOSS', settings:{raid:true}, at:now+60000, intervalMs:120000});
+        registry.dispose(); registry = new InterfaceTimerRegistry(storage, deps);
+        now += 60000; available = false; await registry.tick(); equal(calls, []);
+        available = true; await registry.tick(); await registry.tick();
+        equal(calls, [['skills',{levels:2}], ['battle',{raid:true}]]);
+        equal(registry.list().map(item => item.at), [now+60000, now+120000]);
+        assert(registry.setEnabled('skills',false)); now += 60000; await registry.tick(); equal(calls.length,2);
+        assert(registry.setEnabled('skills',true)); await registry.tick(); equal(calls.length,3);
+        assert(registry.remove('skills')); assert(!registry.remove('skills'));
+        registry.dispose(); registry = new InterfaceTimerRegistry(storage, deps);
+        equal(registry.list().map(item => item.id), ['battle']); registry.dispose();
+    });
+    await test('registered timers retry failures and respect replacement during execution', async () => {
+        const { storage } = fixture(); let now = 1000000, count = 0, registry;
+        const deps = { now: () => now, setTimer: () => 0, clearTimer: () => {}, execute: async item => {
+            if (++count === 1) return false;
+            registry.register({id:item.id, section:item.section, at:now+500000, intervalMs:0}); return true;
+        } };
+        registry = new InterfaceTimerRegistry(storage, deps);
+        registry.register({id:'a',section:'BOSS',at:now,intervalMs:60000});
+        await registry.tick(); equal(registry.list()[0].at, now+60000);
+        now += 60000; await registry.tick(); equal(registry.list()[0].at, now+500000);
+        registry.dispose();
+    });
+    await test('autopilot groups retain nested script time boundaries', async () => {
+        const f = pilotFixture(['A','B']); const group = {id:'folder',folder:true,children:[{id:'a',section:'A',settings:{}},{id:'b',section:'B',settings:{}}]};
+        f.pilot.execute = async item => { f.engine.lastResult = {boundaries:item.id==='a' ? [f.now()+90000] : []}; return true; };
+        f.pilot.configure({intervals:{folder:10}}); await f.pilot.run([group], 'auto');
+        equal(f.pilot.state.completed.folder.until,f.now()+90000);
+    });
+    await test('autopilot schedules root folders as one ordered unit', async () => {
+        const { engine, storage } = fixture();
+        const refs = new InterfaceScriptReferences(engine, storage);
+        const first = refs.add('autopilot', 'TOWER'), second = refs.add('autopilot', 'BOSS');
+        const folder = refs.addFolder('autopilot', 'Group'), nested = refs.addFolder('autopilot', 'Nested', folder);
+        refs.move('autopilot', first.id, folder); refs.move('autopilot', second.id, nested);
+        const roots = refs.scheduled('autopilot');
+        equal(roots.length, 1); equal(roots[0].children.map(value => value.id), [second.id, first.id]);
+        let now = 1000000; const calls = [];
+        const deps = { execute: async entry => { calls.push(entry.id); return true; }, sections: () => refs.scheduled('autopilot'),
+            now: () => now, userInfo: () => ({ nextDayTs: 5000 }), setTimer: () => 0, clearTimer: () => {} };
+        const pilot = new InterfaceAutopilot(engine, storage, deps);
+        pilot.configure({ enabled: true, intervals: { [folder]: 10, [first.id]: 1, [second.id]: 1 } });
+        await pilot.run(roots, 'auto'); equal(calls, [second.id, first.id]);
+        assert(pilot.state.completed[folder] && !pilot.state.completed[first.id] && !pilot.state.completed[second.id]);
+        now += 60000; await pilot.run(refs.scheduled('autopilot'), 'auto'); equal(calls.length, 2);
+        now += 540000; await pilot.run(refs.scheduled('autopilot'), 'auto'); equal(calls.length, 4);
+        pilot.configure({ enabled: true, intervals: { [folder]: 0 } });
+        now += 600000; await pilot.run(refs.scheduled('autopilot'), 'auto'); equal(calls.length, 4);
+        now = 5000000; await pilot.run(refs.scheduled('autopilot'), 'auto'); equal(calls.length, 6);
+    });
+    await test('failed group remains eligible for retry', async () => {
+        const f = pilotFixture(['A', 'B']);
+        const group = { id:'folder', folder:true, children:[{id:'a',section:'A',settings:{}},{id:'b',section:'B',settings:{}}] };
+        const original = f.pilot.execute; let fail = true;
+        f.pilot.execute = async item => { if (fail && item.id === 'a') return false; return original(item.section); };
+        await f.pilot.run([group], 'auto');
+        assert(!f.pilot.state.completed.folder); equal(f.executed, ['B']);
+        fail = false; await f.pilot.run([group], 'auto');
+        assert(f.pilot.state.completed.folder); equal(f.executed, ['B','A','B']);
+    });
+    await test('autopilot resumes a group after reload before checkpointing it', async () => {
+        const f = pilotFixture(['A','RESTART','B']);
+        f.engine.definitions.RESTART.endsSequence = true;
+        f.engine.definitions.A.run = async () => { f.executed.push('A'); await f.engine.api.call('mutation'); };
+        const group = { id:'folder', folder:true, children:['A','RESTART','B'].map(section => ({ id:section.toLowerCase(), section, settings:{} })) };
+        const execute = async item => { await f.engine.run(item.section, () => {}); return f.engine.lastResult.completed; };
+        f.dependencies.execute = execute; f.pilot.execute = execute;
+        f.pilot.configure({ enabled:true });
+        await f.pilot.run([group], 'auto');
+        assert(f.pilot.state.pending && !f.pilot.state.completed.folder);
+        f.engine.mutationRevision = 0;
+        const resumed = new InterfaceAutopilot(f.engine, f.storage, f.dependencies);
+        await resumed.tick();
+        equal(f.executed, ['A','RESTART','B']); assert(resumed.state.completed.folder);
+    });
     await test('autopilot enforces five minute inactivity and yields before the next request', async () => {
         const f = pilotFixture();
         f.pilot.configure({ enabled: true, idleMinutes: 1 });
@@ -500,6 +614,39 @@
         f.advance(299999);await fresh.tick();equal(f.executed,[]);
         f.advance(1);await fresh.tick();equal(f.executed,['A','B']);
     });
+    await test('restart options block pending timers and report the affected scripts', async () => {
+        const f = fixture(); f.engine.mutationRevision = 1;
+        f.engine.timers = { list: () => [{section:'BOSS',enabled:true},{section:'TOWER',enabled:false}] };
+        const reports=[];
+        await f.engine.run('RESTART', (key,detail)=>reports.push([key,detail]), {blockPendingTimers:true});
+        assert(reports.some(([key,detail])=>key==='SCRIPT_RESTART_BLOCKED' && detail==='BOSS'));
+        assert(!f.engine.lastResult.completed);
+        equal(f.engine.restartBlockReason({blockPendingTimers:false}),null);
+        f.engine.restartContext={hasErrors:true};
+        equal(f.engine.restartBlockReason({blockOnErrors:true}),'SCRIPT_RESTART_PREVIOUS_ERRORS');
+        equal(f.engine.restartBlockReason({blockOnErrors:false}),null);
+        f.engine.restartContext={cooldown:true};
+        equal(f.engine.restartBlockReason({}),'SCRIPT_RESTART_COOLDOWN');
+    });
+    await test('restart after sequence failure is blocked unless explicitly allowed', async () => {
+        for (const allow of [false,true]) {
+            const f = pilotFixture(['A','RESTART','B']);
+            f.engine.definitions.RESTART.endsSequence=true;
+            f.engine.definitions.A.run=async()=>{await f.engine.api.call('mutation');throw new Error('failed');};
+            f.engine.definitions.RESTART.fields={blockOnErrors:!allow};
+            const original=f.pilot.execute;
+            f.pilot.execute=async section=>{
+                if(section==='RESTART') {
+                    const reason=f.engine.restartBlockReason(f.engine.settings('RESTART'));
+                    if(reason) { f.executed.push(reason); return false; }
+                }
+                return original(section);
+            };
+            await f.pilot.run(['A','RESTART','B'],'auto');
+            if(allow) { assert(f.pilot.state.pending); equal(f.executed,['RESTART']); }
+            else { assert(!f.pilot.state.pending); equal(f.executed,['SCRIPT_RESTART_PREVIOUS_ERRORS','B']); }
+        }
+    });
     await test('autopilot resumes its own reload without idle wait but real activity cancels it', async () => {
         const f = pilotFixture(['A', 'RESTART', 'B']);
         f.engine.definitions.A.run = async () => { f.executed.push('A'); await f.engine.api.call('mutation'); };
@@ -537,6 +684,42 @@
         assert(!pilot.due('DAILY_BONUS'));
         f.storage.set('script:DAILY_BONUS', JSON.stringify({ changed: true }));
         assert(pilot.due('DAILY_BONUS'));
+    });
+    await test('zero autopilot interval runs once per game day and survives reload', async () => {
+        const f = pilotFixture(['A']);
+        const nextDay = f.now() + 600000;
+        f.dependencies.userInfo = () => ({ nextDayTs: nextDay / 1000, nextServerDayTs: (nextDay - 120000) / 1000 });
+        let pilot = new InterfaceAutopilot(f.engine, f.storage, f.dependencies);
+        pilot.configure({ enabled: true, intervals: { A: 0 } });
+        await pilot.run(['A']);
+        equal(f.executed, ['A']);
+        equal(pilot.state.completed.A.dayUntil, nextDay);
+        f.advance(480000);
+        assert(!pilot.due('A'));
+        f.engine.save('A', { enabled: true, changed: true });
+        assert(!pilot.due('A'));
+        pilot = new InterfaceAutopilot(f.engine, f.storage, f.dependencies);
+        assert(!pilot.due('A'));
+        f.advance(120000);
+        assert(pilot.due('A'));
+        await pilot.run(['A']);
+        equal(f.executed, ['A', 'A']);
+    });
+    await test('zero interval retains failures for retry and waits for a known game day', async () => {
+        const f = pilotFixture(['A']);
+        f.pilot.configure({ enabled: true, intervals: { A: 0 } });
+        f.engine.definitions.A.run = async () => 'SCRIPT_TOWER_NEEDS_BATTLE';
+        await f.pilot.run(['A']);
+        assert(!f.pilot.state.completed.A);
+        equal(f.pilot.retryAt, f.now() + 300000);
+        f.engine.definitions.A.run = async () => {};
+        await f.pilot.run(['A']);
+        assert(!f.pilot.due('A'));
+        const boundary = f.now() + 600000;
+        f.pilot.userInfo = () => ({ nextDayTs: boundary / 1000 });
+        assert(!f.pilot.due('A'));
+        f.advance(600000);
+        assert(f.pilot.due('A'));
     });
     await test('failed or unfinished scripts are retried and never checkpointed', async () => {
         const f = pilotFixture();
@@ -1357,6 +1540,19 @@
         equal(log.children.length, 1);
         equal(message.children.length, 1);
         open('autopilot');
+        const addRestart = panel.querySelector('[data-picker-script="RESTART"]');
+        if (addRestart) addRestart.click();
+        const restartRef = JSON.parse(storage.get('scriptReferences:autopilot:v1')).find(item => item.section === 'RESTART');
+        assert(restartRef, 'Restart reference must be available');
+        const restartRow = panel.querySelector(`[data-reference-id="${restartRef.id}"]`);
+        const configureRestart = restartRow.querySelector('[aria-label="' + I18N('SCRIPT_CONFIGURE') + '"]');
+        assert(configureRestart, 'Restart must expose its settings button');
+        configureRestart.click();
+        const restartOptions = panel.querySelectorAll('input[type="checkbox"]');
+        equal(restartOptions.length, 2); assert(!restartOptions[0].checked && restartOptions[1].checked);
+        restartOptions[0].checked = true; restartOptions[1].checked = false; accept();
+        const savedRestart = JSON.parse(storage.get('scriptReferences:autopilot:v1')).find(item => item.id === restartRef.id);
+        assert(savedRestart.settings.blockPendingTimers && !savedRestart.settings.blockOnErrors);
         const autoIdle = panel.querySelector('input[type="number"]');
         const autoEnabled = panel.querySelector('input[type="checkbox"]');
         equal(autoIdle.min, '5');
@@ -1372,6 +1568,21 @@
         panel.querySelector('input[type="checkbox"]').checked = false;
         accept();
         assert(!pilot.options.enabled);
+        open('autopilot');
+        panel.querySelector('[data-picker-script="HERO_SKILLS"]').click();
+        const skillRef = JSON.parse(storage.get('scriptReferences:autopilot:v1')).find(item => item.section === 'HERO_SKILLS');
+        panel.querySelector(`[data-reference-id="${skillRef.id}"] [aria-label="${I18N('SCRIPT_CONFIGURE')}"]`).click();
+        const heroFields = panel.querySelectorAll('input[type="text"]');
+        equal(heroFields.length, 2); heroFields[0].value='2,1'; heroFields[1].value='2,1';
+        const skillLimits = panel.querySelectorAll('input[type="number"]');
+        equal(skillLimits.length, 4); skillLimits[0].value='3'; skillLimits[1].value='0'; skillLimits[2].value='0'; skillLimits[3].value='1';
+        accept();
+        const scheduledSkills = JSON.parse(storage.get('scriptTimers:v1')).find(item=>item.id===`hero-skills:autopilot:${skillRef.id}`);
+        assert(scheduledSkills && scheduledSkills.intervalMs===60000 && scheduledSkills.settings.heroIds==='2,1');
+        const skillToggle = panel.querySelector(`[data-reference-id="${skillRef.id}"] input[type="checkbox"]`);
+        skillToggle.checked=false; skillToggle.dispatchEvent(new Event('change'));
+        assert(!JSON.parse(storage.get('scriptTimers:v1')).find(item=>item.id===scheduledSkills.id).enabled);
+        cancel();
         currentLog.clear();
         pilot.dispose();
         root.remove();
@@ -1503,6 +1714,205 @@
         const stopped=fixture({specialOffer_getAll:offers,specialOffer_farmReward:()=>stopped.engine.stop()});
         await stopped.engine.run('FREE_OFFER_STAGES',()=>{});
         equal(stopped.calls.filter(c=>c.name==='specialOffer_farmReward').length,1);
+    });
+    await test('hero skills follow selected order and confirm each null-response upgrade', async () => {
+        const heroes={1:{id:1,level:10,color:7,skills:{101:2}},2:{id:2,level:10,color:7,skills:{102:3}}};
+        let gold=1000000, points=5;
+        const f=fixture({heroGetAll:()=>structuredClone(heroes), userGetInfo:()=>({gold,refillable:[{id:2,amount:points}]}),
+            heroUpgradeSkill:args=>{const id=args.heroId===1?101:102;heroes[args.heroId].skills[id]++;gold-=5000;points--;return null;}},
+            {lib:{skill:{101:{tier:1},102:{tier:1}}}});
+        const reports=[];await f.engine.run('HERO_SKILLS',(key,value)=>reports.push([key,value]),{heroIds:'2,1',maxUpgrades:2,reserveGold:0,targetSkillLevel:4});
+        equal(f.calls.filter(c=>c.name==='heroUpgradeSkill').map(c=>c.args),[{heroId:2,skill:1},{heroId:1,skill:1}]);
+        assert(f.engine.lastResult.changed && reports.some(([key,value])=>key==='SCRIPT_SKILLS_UPGRADED' && value===2));
+        const g=fixture({heroGetAll:()=>structuredClone(heroes),userGetInfo:{gold:1,refillable:[{id:2,amount:10}]}},{lib:{skill:{101:{tier:1}}}});
+        await g.engine.run('HERO_SKILLS',()=>{},{heroIds:'1',maxUpgrades:1,reserveGold:0,targetSkillLevel:0});
+        assert(!g.calls.some(c=>c.name==='heroUpgradeSkill'));
+        const h=fixture({heroGetAll:()=>structuredClone(heroes),userGetInfo:{gold:1000000,refillable:[{id:2,amount:10}]},heroUpgradeSkill:null},{lib:{skill:{101:{tier:1}}}});
+        let error;try{await h.engine.run('HERO_SKILLS',()=>{},{heroIds:'1',maxUpgrades:1,reserveGold:0,targetSkillLevel:0});}catch(e){error=e;}
+        equal(error?.message,'SCRIPT_SKILLS_NOT_CONFIRMED');
+    });
+    await test('hero skill timer survives reload and executes the configured upgrade', async () => {
+        let now=1000000, level=2, points=2;
+        const f=fixture({heroGetAll:()=>({1:{id:1,level:10,color:7,skills:{101:level}}}),
+            userGetInfo:()=>({gold:100000,refillable:[{id:2,amount:points}]}),
+            heroUpgradeSkill:()=>{level++;points--;return null;}},{lib:{skill:{101:{tier:1}}}});
+        const deps={now:()=>now,setTimer:()=>0,clearTimer:()=>{},execute:async item=>{
+            await f.engine.run(item.section,()=>{},item.settings); return f.engine.lastResult.completed;
+        }};
+        let timers=new InterfaceTimerRegistry(f.storage,deps);
+        timers.register({id:'skills',section:'HERO_SKILLS',at:now+60000,intervalMs:60000,
+            settings:{heroIds:'1',maxUpgrades:1,reserveGold:0,targetSkillLevel:0}});
+        timers.dispose();timers=new InterfaceTimerRegistry(f.storage,deps);now+=60000;await timers.tick();
+        equal(level,3);equal(points,1);equal(timers.list()[0].at,now+60000);timers.dispose();
+    });
+    await test('hero skill stop during a successful request still records a change', async () => {
+        const f=fixture({heroGetAll:{1:{id:1,level:10,color:7,skills:{101:2}}},
+            userGetInfo:{gold:100000,refillable:[{id:2,amount:1}]},heroUpgradeSkill:()=>{f.engine.stop();return null;}},
+            {lib:{skill:{101:{tier:1}}}});
+        await f.engine.run('HERO_SKILLS',()=>{},{heroIds:'1',maxUpgrades:1,reserveGold:0,targetSkillLevel:0});
+        assert(f.engine.mutationRevision===1 && f.engine.lastResult.stopped);
+    });
+    await test('game unit classes preserve complete snapshots and delegate to their own game sources', async () => {
+        for (const [Type, kind, method] of [[InterfaceHero, 'hero', 'heroGetAll'], [InterfaceTitan, 'titan', 'titanGetAll'], [InterfacePet, 'pet', 'pet_getAll']]) {
+            const calls = [], icons = [];
+            const api = { call: async name => { calls.push(name); return { first: { id: 42, power: 9, extra: { value: 2 } } }; } };
+            const assets = { getUnitIconUrl: async (type, id) => { icons.push([type, id]); return `${type}-${id}.png`; } };
+            const initial = { id: '42', power: 3, extra: { value: 1 }, unknownField: ['kept'] };
+            const unit = new Type({ properties: initial, api, assets });
+            initial.extra.value = 99;
+            equal(unit.properties, { id: 42, power: 3, extra: { value: 1 }, unknownField: ['kept'] });
+            const snapshot = unit.properties; snapshot.extra.value = 50;
+            equal(unit.properties.extra.value, 1);
+            equal(await unit.getImageUrl(), `${kind}-42.png`); await unit.getImageUrl();
+            equal(icons, [[kind, 42]]);
+            await unit.refresh();
+            equal(calls, [method]); equal(unit.properties, { id: 42, power: 9, extra: { value: 2 } });
+            await unit.getImageUrl(); equal(icons.length, 2);
+            let error; try { unit.update({ id: 43 }); } catch (e) { error = e; }
+            assert(error instanceof RangeError); equal(unit.id, 42);
+        }
+    });
+    await test('unit collections index instances by ID and support normal array operations', () => {
+        const api = { call: async () => ({}) }, assets = { getUnitIconUrl: async () => '' };
+        const heroes = new InterfaceCollection(InterfaceHero);
+        const hero = new InterfaceHero({ properties: { id: 105 }, api, assets });
+        heroes[hero.id] = hero;
+        assert(heroes[105] === hero && !(104 in heroes));
+        equal(heroes.filter(Boolean).map(unit => unit.id), [105]);
+        assert(interfaceHeroes instanceof InterfaceCollection && interfaceTitans instanceof InterfaceCollection && interfacePets instanceof InterfaceCollection);
+    });
+    await test('collections read all matching units once and update them by ID', async () => {
+        for (const [Type, method] of [[InterfaceHero, 'heroGetAll'], [InterfaceTitan, 'titanGetAll'], [InterfacePet, 'pet_getAll']]) {
+            const calls = [], assets = { getUnitIconUrl: async () => '' };
+            let response = { 1: { id: 1, level: 2 }, 9: { id: 9, level: 4, extra: { value: 7 } } };
+            const api = { call: async name => { calls.push(name); return response; } };
+            const collection = new InterfaceCollection(Type);
+            await collection.refresh({ api, assets });
+            equal(calls, [method]); assert(collection[9] instanceof Type);
+            equal(collection[9].properties.extra.value, 7);
+            const original = collection[9];
+            response = { 9: { id: 9, level: 5 }, 20: { id: 20, level: 1 } };
+            await collection.refresh({ api, assets });
+            assert(collection[9] === original && !collection[1] && collection[20] instanceof Type);
+            equal(collection[9].properties.level, 5);
+            response = { first: { id: 9 }, duplicate: { id: 9 } };
+            let error; try { await collection.refresh({ api, assets }); } catch (e) { error = e; }
+            assert(error); assert(collection[9] === original && collection[20] instanceof Type);
+        }
+    });
+    await test('late collection reads do not overwrite newer results', async () => {
+        const pending = [], api = { call: () => new Promise(resolve => pending.push(resolve)) };
+        const assets = { getUnitIconUrl: async () => '' };
+        const collection = new InterfaceCollection(InterfaceHero);
+        const old = collection.refresh({ api, assets }), recent = collection.refresh({ api, assets });
+        pending[1]({ 3: { id: 3, level: 9 } }); await recent;
+        pending[0]({ 3: { id: 3, level: 2 } }); await old;
+        equal(collection[3].properties.level, 9);
+    });
+    await test('game units retain state on refresh errors and retry unavailable images', async () => {
+        let attempts = 0;
+        const unit = new InterfaceHero({ properties: { id: 7, level: 8 }, api: { call: async () => ({}) },
+            assets: { getUnitIconUrl: async () => ++attempts === 1 ? '' : 'hero.png' } });
+        equal(await unit.getImageUrl(), ''); equal(await unit.getImageUrl(), 'hero.png');
+        let error; try { await unit.refresh(); } catch (e) { error = e; }
+        assert(error); equal(unit.properties, { id: 7, level: 8 });
+    });
+    await test('an older refresh cannot overwrite a newer unit update', async () => {
+        let resolve;
+        const unit = new InterfaceHero({ properties: { id: 7, level: 8 },
+            api: { call: () => new Promise(done => { resolve = done; }) },
+            assets: { getUnitIconUrl: async () => '' } });
+        const pending = unit.refresh();
+        unit.update({ id: 7, level: 10 });
+        resolve({ 7: { id: 7, level: 9 } });
+        await pending; equal(unit.properties.level, 10);
+    });
+    await test('background collection loading yields to active scripts and avoids repeated reads', async () => {
+        const source = await (await fetch('../interface.js')).text();
+        const start = source.indexOf('    const paletteData = new Map(), paletteImages = new Map();');
+        const end = source.indexOf('    const showScriptSettings =', start);
+        assert(start >= 0 && end > start);
+        const heroes = new InterfaceCollection(InterfaceHero), titans = new InterfaceCollection(InterfaceTitan), pets = new InterfaceCollection(InterfacePet);
+        const calls = [], scheduled = [];
+        const data = { heroGetAll: { 7: { id: 7, power: 100 } }, titanGetAll: { 4001: { id: 4001 } }, pet_getAll: [{ id: 6001 }] };
+        let titanFailures = 1;
+        const automation = { running: null, timers: { running: false }, api: { call: async method => {
+            calls.push(method);
+            if (method === 'titanGetAll' && titanFailures-- > 0) throw new Error('temporary failure');
+            return data[method];
+        } } };
+        const pilot = { running: false, state: {} }, assets = { getUnitIconUrl: async () => 'portrait.png' };
+        let pause = true;
+        const timer = (callback, delay) => {
+            if (delay === 250 || delay === 20) {
+                if (delay === 250 && pause) { pause = false; automation.running = {}; }
+                queueMicrotask(callback);
+            } else scheduled.push({ callback, delay });
+        };
+        const loader = new Function('automation', 'pilot', 'gameApi', 'theGame', 'gameAssets', 'interfaceHeroes', 'interfaceTitans', 'interfacePets', 'setTimeout',
+            source.slice(start, end) + ';return { preparePalettes, paletteData };')(
+            automation, pilot, { headers: {} }, { lib: {} }, assets, heroes, titans, pets, timer);
+        await loader.preparePalettes();
+        equal(calls, ['heroGetAll']); assert(heroes[7] instanceof InterfaceHero && !titans[4001]);
+        automation.running = null;
+        await loader.preparePalettes();
+        equal(calls, ['heroGetAll', 'titanGetAll', 'pet_getAll']);
+        assert(!titans[4001] && pets[6001] instanceof InterfacePet);
+        await loader.preparePalettes();
+        equal(calls, ['heroGetAll', 'titanGetAll', 'pet_getAll', 'titanGetAll']);
+        assert(titans[4001] instanceof InterfaceTitan && pets[6001] instanceof InterfacePet);
+        assert(loader.paletteData.get('hero').units === heroes);
+        assert(scheduled.some(item => item.delay === 300000));
+    });
+    await test('hero palette holds the game hero instances and refreshes their properties', async () => {
+        const iconCalls = [];
+        const api = { call: async () => ({}) };
+        const assets = { getUnitIconUrl: async (kind, id) => { iconCalls.push([kind, id]); return `hero-${id}`; } };
+        const palette = new InterfaceHeroPalette();
+        palette.updateHeroes({ 1: { id: 1, power: 20, skills: { 7: 3 } }, 2: { id: 2, power: 80, skills: { 9: 4 } } }, { api, assets });
+        equal(palette.order, ['1', '2']); assert(Array.isArray(palette.units));
+        const hero = palette.units[1]; assert(hero instanceof InterfaceHero);
+        const indexedUnits = palette.units;
+        equal(hero.properties.skills, { 7: 3 }); equal(await hero.getImageUrl(), 'hero-1');
+        equal(iconCalls, [['hero', 1]]);
+        palette.updateHeroes({ 1: { id: 1, power: 99, skills: { 7: 4 } } }, { api, assets });
+        assert(palette.units === indexedUnits && palette.units[1] === hero); equal(hero.properties.skills, { 7: 4 });
+        assert(!palette.units[2]);
+        const view = new InterfaceHeroPalette({ units: palette.units });
+        assert(view.units[1] === hero);
+        await view.preload({ yieldControl: async () => {} });
+        equal(view.images.get('1'), 'hero-1');
+    });
+    await test('palette stores units by game ID independently of display order', () => {
+        const api = { call: async () => ({}) }, assets = { getUnitIconUrl: async () => '' };
+        const palette = new InterfaceHeroPalette();
+        palette.updateHeroes({ 2: { id: 2, power: 5 }, 105: { id: 105, power: 100 } }, { api, assets });
+        assert(palette.units[2] instanceof InterfaceHero && palette.units[105] instanceof InterfaceHero);
+        assert(!(3 in palette.units));
+        assert(palette.move(105, 2)); equal(palette.order, ['105', '2']);
+        equal(palette.units[2].id, 2); equal(palette.units[105].id, 105);
+    });
+    await test('shared palettes render overlays and independently preserve selection and order', async () => {
+        for (const Type of [InterfaceHeroPalette,InterfaceTitanPalette,InterfacePetPalette]) {
+            const api={call:async()=>({})}, assets={getUnitIconUrl:async()=>''};
+            const values=[{id:1,level:8},{id:2,level:9}];
+            const units=Type===InterfaceHeroPalette?values.map(properties=>new InterfaceHero({properties,api,assets})):values;
+            let result;const palette=new Type({units,size:48,columns:2,selected:['1'],overlay:u=>(u.properties??u).level,onConfirm:r=>result=r});
+            assert(palette.move('2','1'));const dialog=palette.open();
+            equal([...dialog.querySelectorAll('[data-unit-id]')].map(e=>e.dataset.unitId),['2','1']);
+            assert(dialog.querySelector('[data-unit-id="2"]').textContent.includes('9'));
+            dialog.querySelector('[data-unit-id="2"]').click();
+            [...dialog.querySelectorAll('button')].find(button=>button.textContent==='OK').click();
+            equal(result,{order:['2','1'],selected:['2','1']});
+        }
+    });
+    await test('upgrade prices never allow emerald spending', () => {
+        const { engine } = fixture();
+        const inventory = { consumable: { 1: 20 } }, user = { gold: 1000, starMoney: 1000, emerald: 1000 };
+        assert(engine.upgradeCost({gold: 100, consumable: {1: 2}}, inventory, user));
+        equal(engine.upgradeCost({starMoney: 10}, inventory, user), null);
+        equal(engine.upgradeCost({gold: 100, starMoney: 1}, inventory, user), null);
+        equal(engine.upgradeCost({emerald: 1}, inventory, user), null);
     });
     await test('artifact and skin upgrades protect full cost and prioritize strongest 15', async () => {
         const heroes = {}, hero = {}, skin = {}, artifactId = {};
