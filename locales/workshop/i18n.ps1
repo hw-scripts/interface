@@ -38,6 +38,9 @@ function Get-FlatDictionary($translations, [string]$language) {
         if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
             throw "Missing $language translation for key: $translationKey"
         }
+        if ($value -match '\?{2,}|\uFFFD' -or ($language -in @('uk', 'ru') -and $value -match '^\s*\?\s*$')) {
+            throw "Possible encoding corruption in $language translation for key: $translationKey"
+        }
         $dictionary[$translationKey] = $value
     }
     return $dictionary

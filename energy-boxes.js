@@ -24,7 +24,7 @@ class InterfaceEnergyBoxes {
             const amount = remaining >= 100 ? 100 : remaining > 10 ? 10 : 1;
             const result = await this.api.call('consumableUseLootBox', { libId: 148, amount });
             remaining -= amount; opened += amount; energy += this.stamina(result);
-            report('SCRIPT_ENERGY_BOX_PROGRESS', `${opened}: +${energy}`);
+            report('SCRIPT_RESOURCE_OPENED', energy ? `${opened}; +${energy}` : opened);
             if (target && energy >= target) break;
         }
         if (!opened) return 'SCRIPT_NOTHING_TO_COLLECT';

@@ -77,14 +77,18 @@ class InterfaceAsgardScripts extends InterfaceScriptGroup {
 class InterfaceTitanScripts extends InterfaceScriptGroup {
     async titanArenaRewards(report, token) {
         if (token.stopped) return;
+        if (this.titanRewardRevision === this.engine.mutationRevision) return 'SCRIPT_NOTHING_TO_COLLECT';
         let rewards;
         try {
             rewards = await this.api.call('titanArenaFarmDailyReward');
         } catch (error) {
-            if (error?.rpcErrorName === 'NotAvailable' && error?.message === 'titan arena daily reward') return 'SCRIPT_NOTHING_TO_COLLECT';
+            if (error?.rpcErrorName === 'NotAvailable' &&
+                (error.message === 'titan arena daily reward' || /^up-to-date titanArenaProgress for user #\d+$/.test(error.message)))
+                { this.titanRewardRevision = this.engine.mutationRevision; return 'SCRIPT_NOTHING_TO_COLLECT'; }
             throw error;
         }
         if (!rewards || typeof rewards !== 'object' || Array.isArray(rewards)) throw new Error('SCRIPT_API_ERROR');
+        this.titanRewardRevision = this.engine.mutationRevision;
         const count = Object.keys(rewards).length;
         if (!count) return 'SCRIPT_NOTHING_TO_COLLECT';
         report('SCRIPT_TITAN_ARENA_REWARDS_COLLECTED', count);

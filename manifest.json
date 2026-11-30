@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Interface",
-  "version": "3.6.22",
+  "version": "3.6.88",
   "description": "Extension interface testing",
   "author": "Miish",
   "homepage_url": "https://github.com/hw-scripts/interface",
@@ -17,12 +17,14 @@
         "battle-calculator.js",
         "dungeon.js",
         "hero-upgrade.js",
+        "hero-experience.js",
         "game-units.js",
         "unit-palette.js",
         "gear-farm.js",
         "battle-scripts.js",
         "seasonal-gifts.js",
         "energy-boxes.js",
+        "atrium.js",
         "automation.js",
         "autopilot.js",
         "interface.js"

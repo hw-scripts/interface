@@ -2,6 +2,8 @@
 
 `translations.json` is the source of truth. Each key contains `en`, `uk`, and `ru` translations. Edit it here, then generate the flat dictionaries in the parent `locales` directory.
 
+The generator rejects repeated question marks, Unicode replacement characters, and Ukrainian or Russian translations consisting only of a question mark as possible encoding corruption. Review the reported key before generating dictionaries.
+
 Run these commands from the repository root. File paths are resolved relative to the script, so its working directory does not affect where it reads or writes dictionaries.
 
 Generate `locales/en.json`, `locales/uk.json`, and `locales/ru.json`:

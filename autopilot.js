@@ -10,13 +10,14 @@ class InterfaceTimerRegistry {
         this.disposed = false;
         try { this.items = JSON.parse(storage.get('scriptTimers:v1') || '[]'); } catch { this.items = []; }
         if (!Array.isArray(this.items)) this.items = [];
-        this.items = this.items.filter(item => item && typeof item.id === 'string' &&
+        this.items = this.items.filter(item => item && item.section !== 'HERO_SKILLS' && typeof item.id === 'string' &&
             typeof item.section === 'string' && Number.isFinite(item.at) &&
             Number.isFinite(item.intervalMs) && item.intervalMs >= 0);
+        this.save();
         this.arm();
     }
 
-    save() { this.storage.set('scriptTimers:v1', JSON.stringify(this.items)); }
+    save() { this.storage.set('scriptTimers:v1', JSON.stringify(this.items.filter(item => item.section !== 'HERO_SKILLS'))); }
     list() { return structuredClone(this.items); }
     register({ id, section, settings = {}, at, intervalMs = 0, enabled = true }) {
         if (typeof id !== 'string' || !id || typeof section !== 'string' || !section ||
@@ -178,6 +179,7 @@ class InterfaceAutopilot {
 
     async run(sections, mode = 'manual', hadErrors = false) {
         if (this.running || this.automation.running || !sections.length) return;
+        const initialRevision = this.automation.restartRevision;
         sections = sections.flatMap(section => {
             if (!section?.folder) return [section];
             if (mode !== 'startup' && mode !== 'manual_explicit' && !this.due(section)) return [];
@@ -200,7 +202,7 @@ class InterfaceAutopilot {
                 if (!definition) continue;
                 if (typeof section !== 'object' && !this.automation.settings(script).enabled) continue;
                 if (definition.endsSequence) {
-                    if (!this.automation.mutationRevision) continue;
+                    if (this.automation.restartRevision === initialRevision) continue;
                     const settings = { ...this.automation.settings(script), ...(typeof section === 'object' ? section.settings : {}) };
                     const cooldown = mode === 'auto' && this.state.lastRestartAt != null && this.now() - this.state.lastRestartAt < 60000;
                     this.automation.restartContext = { hasErrors: hadErrors, cooldown };

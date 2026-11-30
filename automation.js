@@ -195,28 +195,28 @@ class InterfaceGameApi {
 class InterfaceAutomation {
     constructor(game, api, storage, battleCalculator = new InterfaceBattleCalculator(game)) {
         this.game = game;
+        this.refreshSkillPoints = async () => {
+            const user = await api.call('userGetInfo');
+            this.game.syncSkillPoints(user?.refillable?.find(item => Number(item.id) === 2));
+            return user;
+        };
         this.mutationRevision = 0;
+        this.restartRevision = 0;
         this.battleCalculator = battleCalculator;
         this.api = { call: async (name, args, context) => {
             if (this.running?.stopped) throw new Error('SCRIPT_STOPPED');
-            // Expedition and inventory changes synchronize with the canvas.
-            // Other mutations lock before sending: a lost response can still
-            // follow a successful server change. Keep an existing lock intact.
             const readOnly = new Set(['userGetInfo', 'expeditionGet', 'dailyBonusGetInfo',
                 'mailGetAll', 'questGetAll', 'battlePass_getInfo', 'battlePass_getSpecial',
                 'bossGetAll', 'heroGetAll', 'pet_getAll', 'teamGetAll', 'teamGetFavor', 'inventoryGet',
-                'powerTournament_getState', 'saleShowcase_rewardInfo', 'newYearGiftGet', 'adventure_getInfo', 'adventureSolo_getInfo', 'clanRaid_getInfo', 'titanArenaGetStatus', 'towerGetInfo', 'dungeonGetInfo', 'clanGetInfo', 'clanGetAvailableDailyGifts', 'titanGetAll', 'specialOffer_getAll', 'offerGetAll', 'shopGetAll', 'subscriptionGetInfo', 'zeppelinGiftGet', 'adventure_raidGetInfo']);
-            const synchronized = new Set(['expeditionFarm', 'expeditionSendHeroes', 'artifactChestOpen']);
-            if (!readOnly.has(name) && !synchronized.has(name)) {
-                this.requiresReload = true;
-                this.onRequiresReload?.();
-            }
+                'powerTournament_getState', 'saleShowcase_rewardInfo', 'newYearGiftGet', 'adventure_getInfo', 'adventureSolo_getInfo', 'clanRaid_getInfo', 'titanArenaGetStatus', 'towerGetInfo', 'dungeonGetInfo', 'clanGetInfo', 'clanGetAvailableDailyGifts', 'titanGetAll', 'specialOffer_getAll', 'offerGetAll', 'shopGetAll', 'subscriptionGetInfo', 'zeppelinGiftGet', 'adventure_raidGetInfo', 'gacha_getInfo']);
             let response;
             try { response = await api.call(name, args, context); }
             catch (error) { if (error && typeof error === 'object' && !error.rpcMethod) error.rpcMethod = name; throw error; }
             if (!readOnly.has(name) && response != null && response !== false && response?.success !== false &&
                 (!Array.isArray(response) || response.length > 0) &&
-                !(name === 'titanArenaFarmDailyReward' && typeof response === 'object' && !Object.keys(response).length)) this.mutationRevision++;
+                !(name === 'titanArenaFarmDailyReward' && typeof response === 'object' && !Object.keys(response).length)) {
+                this.mutationRevision++;
+            }
             if (name === 'userGetInfo') this.userInfo = response;
             if (name === 'expeditionGet') {
                 for (const expedition of Object.values(response ?? {})) {
@@ -227,6 +227,7 @@ class InterfaceAutomation {
             return response;
         } };
         this.storage = storage;
+        this.atrium = new Atrium(this.api);
         this.running = null;
         this.collectionSources = [
             ['includeRewards', 'QUEST_REWARDS', true], ['includeMail', 'MAIL', true],
@@ -254,7 +255,9 @@ class InterfaceAutomation {
                 run: (settings, report, token, context) => this.mail(settings, report, token, undefined, context?.letters)
             },
             POWER_TOURNAMENT_REWARDS: { fields: {}, run: (s, r, t, context) => this.powerTournamentRewards(r, t, context) },
-            NEW_YEAR_GIFTS: { fields: {}, run: (s, r, t) => new InterfaceSeasonalGifts(this.api).run(r, t) },
+            NEW_YEAR_GIFTS: { hidden: true, fields: {}, run: () => 'SCRIPT_NOTHING_TO_COLLECT' },
+            // Temporarily disabled: newYearGiftGet is unavailable. Restore the original action when it returns.
+            // NEW_YEAR_GIFTS: { fields: {}, run: (s, r, t) => new InterfaceSeasonalGifts(this.api).run(r, t) },
             ENERGY_BOXES: { fields: { maxBoxes: 1, targetEnergy: 100 }, run: (s, r, t) => new InterfaceEnergyBoxes(this.api).run(s, r, t) },
             INVENTORY_BOXES: { fields: { equipmentBoxes: true, randomBoxes: true, artifactBoxes: true }, run: (s, r, t) => this.openInventoryBoxes(s, r, t) },
             HERO_ARTIFACT_UPGRADE: { fields: { levels: 10 }, run: (s, r, t) => this.upgradeCosmetics('heroArtifact', s, r, t) },
@@ -277,7 +280,9 @@ class InterfaceAutomation {
             SUBSCRIPTION_GIFT: { fields: {}, run: (s, r, t, c) => this.dailyFreeGift('subscription', r, t, c) },
             ZEPPELIN_GIFT: { fields: {}, run: (s, r, t, c) => this.dailyFreeGift('zeppelin', r, t, c) },
             GRAND_ARENA_COINS: { fields: {}, run: (s, r, t, c) => this.simpleFreeGift('grand', r, t, c) },
-            SOUL_ATRIUM_REFILL: { fields: {}, run: (s, r, t, c) => this.simpleFreeGift('atrium', r, t, c) },
+            SOUL_ATRIUM_REFILL: { fields: {}, run: (s, r, t, c) => this.atrium.collectCoins(r, t, c) },
+            SOUL_ATRIUM_SUMMON: { fields: {}, run: (s, r, t) => this.atrium.summon(r, t) },
+            SOUL_ATRIUM_REWARDS: { fields: {}, run: (s, r, t) => this.atrium.collectSummonRewards(r, t) },
             BATTLE_PASS_REWARDS: { fields: {}, run: (s, r, t, c) => this.battlePassRewards(r, t, c) },
             FREE_OFFER_STAGES: { fields: {}, run: (s, r, t, c) => this.freeOfferStages(r, t, c) },
             HERO_ARTIFACT_CHESTS: { fields: { limit: 0 }, run: (s, r, t) => this.openResources('heroArtifact', s, r, t) },
@@ -298,7 +303,7 @@ class InterfaceAutomation {
                 run: (settings, report, token) => this.outland(settings, report, token)
             },
             CLAN_DUNGEON: {
-                fields: { targetTitanite: 150, collectTalent: true },
+                fields: { targetTitanite: 150, collectTalent: true, avoidDeaths: true },
                 run: (settings, report, token) => new InterfaceDungeon(this.api, this.battleCalculator,
                     (report, token) => this.collectDungeonCards(report, token)).run(settings, report, token)
             },
@@ -307,24 +312,36 @@ class InterfaceAutomation {
                 run: (settings, report, token) => this.exchangeItems(settings, report, token)
             },
             HERO_SKILLS: {
-                fields: { heroIds: '', heroOrder: '', maxUpgrades: 3, reserveGold: 0, targetSkillLevel: 0, repeatMinutes: 0 },
+                displayNotice: 'SCRIPT_HERO_SKILLS_DISPLAY_NOTICE',
+                fields: {},
                 run: (settings, report, token) => this.upgradeHeroSkills(settings, report, token)
             },
+            HERO_XP: { displayNotice: 'SCRIPT_HERO_XP_DISPLAY_NOTICE', fields: { reservePotions: 0 }, run: (settings, report, token) => new InterfaceHeroExperience(this.api, this.storage).run(settings, report, token) },
             HERO_UPGRADE: {
                 fields: { energyBudget: 0, reserveEnergy: 0, reserveGold: 0 },
                 run: (settings, report, token) => new InterfaceHeroUpgrade(this.api).run(settings, report, token)
             },
             RESTART: {
-                fields: { blockPendingTimers: false, blockOnErrors: true },
+                fields: { blockPendingTimers: false, blockOnErrors: true, rebootCountdown: 10 },
                 endsSequence: true,
-                run: (settings, report, token) => {
-                    if (!this.mutationRevision) return 'SCRIPT_NOTHING_TO_COLLECT';
+                run: async (settings, report, token) => {
+                    if (!this.restartRevision) return 'SCRIPT_NOTHING_TO_COLLECT';
                     const blocked = this.restartBlockReason(settings);
                     if (blocked) { report('SCRIPT_RESTART_BLOCKED', blocked); return 'SCRIPT_RESTART_SKIPPED'; }
-                    if (!token.stopped) window.location.reload();
+                    if (!token.stopped && !await this.confirmRestart(settings.rebootCountdown)) return 'SCRIPT_RESTART_SKIPPED';
                 }
             }
         };
+        const oldCountdown = storage.get('rebootCountdown');
+        if (oldCountdown !== null) {
+            let saved; try { saved = JSON.parse(storage.get('script:RESTART') || '{}'); } catch { saved = {}; }
+            const seconds = Number(oldCountdown);
+            if (saved.rebootCountdown == null && Number.isSafeInteger(seconds) && seconds >= 0) {
+                saved.rebootCountdown = seconds;
+                storage.set('script:RESTART', JSON.stringify(saved));
+            }
+            storage.remove('rebootCountdown');
+        }
         let legacy = [];
         try { legacy = JSON.parse(storage.get('scriptSequence') ?? '[]'); } catch {}
         for (const section of Object.keys(this.definitions)) {
@@ -355,9 +372,9 @@ class InterfaceAutomation {
         let saved;
         try { saved = JSON.parse(this.storage.get(`script:${section}`)); } catch {}
         const settings = { enabled: false, ...this.definitions[section].fields, ...saved };
-        if (section === 'CLAN_DUNGEON') {
+        if (section === 'CLAN_DUNGEON' && saved?.avoidDeaths == null) {
             const value = this.storage.get('battle:dungeonAvoidDeaths');
-            settings.avoidDeaths = value === null ? saved?.avoidDeaths !== false : value === 'true';
+            if (value !== null) settings.avoidDeaths = value === 'true';
         }
         return settings;
     }
@@ -367,19 +384,15 @@ class InterfaceAutomation {
     }
 
     async upgradeHeroSkills(settings, report, token) {
-        const ids = String(settings.heroIds ?? '').split(/[^0-9]+/).filter(Boolean).map(Number);
-        const maximum = Number(settings.maxUpgrades), reserve = Number(settings.reserveGold), target = Number(settings.targetSkillLevel);
-        if (![maximum, reserve, target].every(Number.isSafeInteger) || maximum < 1 || maximum > 100 || reserve < 0 || target < 0)
-            throw new Error('SCRIPT_UPGRADE_INVALID_LIMIT');
-        if (!ids.length) return 'SCRIPT_NOTHING_TO_COLLECT';
+        const ids = this.heroSkillOrder();
         const skillLibrary = this.game.lib?.skill;
         if (!skillLibrary) throw new Error('SCRIPT_LIBRARY_NOT_READY');
         let done = 0;
-        while (!token.stopped && done < maximum) {
-            const heroes = await this.api.call('heroGetAll');
-            if (token.stopped) return;
-            const user = await this.api.call('userGetInfo');
-            if (token.stopped) return;
+        let heroes = await this.api.call('heroGetAll');
+        if (token.stopped) return;
+        let user = await this.api.call('userGetInfo');
+        if (token.stopped) return;
+        while (!token.stopped) {
             const gold = Number(user?.gold), points = user?.refillable?.find(item => Number(item.id) === 2);
             if (!Number.isFinite(gold) || !points || !Number.isFinite(Number(points.amount))) throw new Error('SCRIPT_API_ERROR');
             if (Number(points.amount) < 1) break;
@@ -390,20 +403,23 @@ class InterfaceAutomation {
                 for (const [id, current] of Object.entries(hero.skills)) {
                     const tier = Number(skillLibrary[id]?.tier), level = Number(current);
                     if (!Number.isInteger(tier) || tier < 1 || tier > 4 || !Number.isInteger(level) || level < 0 ||
-                        Number(hero.color) < [1, 2, 4, 7][tier - 1] || level >= Number(hero.level) || target > 0 && level >= target) continue;
+                        Number(hero.color) < [1, 2, 4, 7][tier - 1] || level >= Number(hero.level)) continue;
                     const price = Math.ceil(573 * level ** 0.9 + level ** 2.379);
-                    if (Number.isFinite(price) && gold - price >= reserve) { choice = { heroId, tier, skillId: id, level }; break; }
+                    if (Number.isFinite(price) && gold >= price) { choice = { heroId, tier, skillId: id, level }; break; }
                 }
                 if (choice) break;
             }
             if (!choice || token.stopped) break;
             await this.api.call('heroUpgradeSkill', { heroId: choice.heroId, skill: choice.tier });
             this.mutationRevision++; // A successful RPC can return null; the game confirms it by re-reading the hero.
+            user = await this.refreshSkillPoints();
             if (token.stopped) return;
             const updated = await this.api.call('heroGetAll');
             if (token.stopped) return;
             if (Number(updated?.[choice.heroId]?.skills?.[choice.skillId]) <= choice.level ||
                 !Number.isFinite(Number(updated?.[choice.heroId]?.skills?.[choice.skillId]))) throw new Error('SCRIPT_SKILLS_NOT_CONFIRMED');
+            interfaceHeroes[choice.heroId]?.update(updated[choice.heroId]);
+            heroes = updated;
             report('SCRIPT_SKILLS_UPGRADED', ++done);
         }
         if (!done) return 'SCRIPT_NOTHING_TO_COLLECT';
@@ -427,6 +443,21 @@ class InterfaceAutomation {
         this.rewardFailures = [];
         const initialRevision = this.mutationRevision;
         try {
+            if (['TOWER', 'BOSS', 'CLAN_DUNGEON', 'TITAN_ARENA'].includes(section)) {
+                let dayEnd = Number(this.userInfo?.nextDayTs) * 1000;
+                if (!Number.isFinite(dayEnd) || dayEnd <= Date.now()) {
+                    const user = await this.api.call('userGetInfo');
+                    dayEnd = Number(user?.nextDayTs) * 1000;
+                }
+                if (!Number.isFinite(dayEnd) || dayEnd <= Date.now()) throw new Error('SCRIPT_API_ERROR');
+                const key = `dailyScript:${section}`;
+                if (Number(this.storage.get(key)) === dayEnd) {
+                    this.lastResult = { completed: true, boundaries: [dayEnd], stopped: false, changed: false };
+                    report('SCRIPT_DAILY_SKIPPED', undefined, { final: true });
+                    return;
+                }
+                this.storage.set(key, String(dayEnd));
+            }
             let outcome = await this.definitions[section].run(overrideSettings ? { ...this.settings(section), ...overrideSettings } : this.settings(section), report, token);
             if (this.rewardFailures.length && !token.stopped) outcome = 'SCRIPT_REWARD_ERRORS';
             this.lastResult = { completed: !token.stopped && [undefined, 'SCRIPT_DONE',
@@ -438,7 +469,14 @@ class InterfaceAutomation {
             if (!token.stopped) throw error;
             this.lastResult = { completed: false, boundaries: this.boundaries, stopped: true };
             report('SCRIPT_STOPPED');
-        } finally { this.running = null; }
+        } finally {
+            if (this.mutationRevision !== initialRevision && this.isRestartCritical?.(section)) {
+                this.restartRevision++;
+                this.requiresReload = true;
+                this.onRequiresReload?.();
+            }
+            this.running = null;
+        }
     }
 
     stop() { if (this.running) this.running.stopped = true; }
@@ -562,15 +600,17 @@ class InterfaceAutomation {
         const claimedPrestige = context.claimedPrestige ??= new Set();
         const claimedQuests = context.claimedQuests ??= new Set();
         const unavailableQuests = context.unavailableQuests ??= new Set();
+        let prestigeUnavailable = false;
         while (!token.stopped) {
             let advanced = false;
-            if (settings.collectGuildPrestige) {
+            if (settings.collectGuildPrestige && !prestigeUnavailable) {
                 try {
                     const result = await this.api.call('clan_prestigeFarmAllRewards');
                     const levels = [...(result?.farmedPrestigeLevels ?? []).map(id => `free:${id}`),
                         ...(result?.farmedPrestigeLevelsPaid ?? []).map(id => `paid:${id}`)];
                     for (const level of levels) if (!claimedPrestige.has(level)) { claimedPrestige.add(level); advanced = true; }
                 } catch (error) {
+                    if (error?.message === 'Level reward not available' || /(^|[:\\])NotAvailable$/.test(String(error?.rpcErrorName ?? ''))) prestigeUnavailable = true;
                     if (error?.message !== 'Level reward not available' && !/(^|[:\\])NotAvailable$/.test(String(error?.rpcErrorName ?? ''))) { this.rewardFailures?.push({ section: 'CLAN_PRESTIGE', error }); console.warn('Reward source failed:', 'CLAN_PRESTIGE', error); report('SCRIPT_REWARD_SOURCE_FAILED', `CLAN_PRESTIGE: ${error?.message ?? 'SCRIPT_API_ERROR'}`, { error }); }
                 }
             }
@@ -579,7 +619,7 @@ class InterfaceAutomation {
                 const offers = await this.availableRewardSource('DAILY_OFFERS', () => this.api.call('specialOffer_getAll'), report);
                 for (const offer of Object.values(offers === 'SCRIPT_NOTHING_TO_COLLECT' ? {} : offers ?? {})) {
                     if (token.stopped) return;
-                    if (offer.offerType !== 'dailyReward' || offer.type !== 'reward' || !offer.reward || claimedOffers.has(String(offer.id))) continue;
+                    if (offer.offerType !== 'dailyReward' || offer.type !== 'reward' || !offer.reward || offer.freeRewardObtained === true || claimedOffers.has(String(offer.id))) continue;
                     try {
                         await this.api.call('specialOffer_farmReward', { offerId: offer.id });
                         advanced = true;
@@ -607,7 +647,7 @@ class InterfaceAutomation {
                 const before = claimedQuests.size;
                 await this.availableRewardSource('QUEST_REWARDS', () => this.questRewards({ followChains: true }, report, token, undefined, claimedQuests, unavailableQuests), report);
                 if (token.stopped) return;
-                if (claimedQuests.size > before) advanced = true;
+                if (claimedQuests.size > before) { advanced = true; prestigeUnavailable = false; }
             }
             if (!advanced) break;
             collected = true;
@@ -814,10 +854,9 @@ class InterfaceAutomation {
         const claimed = context.simpleGifts ??= new Set();
         if (claimed.has(kind)) return 'SCRIPT_NOTHING_TO_COLLECT';
         if (token.stopped) return;
-        const args = kind === 'atrium' ? { ident: 'heroGacha' } : {};
-        const result = await this.api.call(kind === 'atrium' ? 'gacha_refill' : 'grandFarmCoins', args);
+        const result = await this.api.call('grandFarmCoins');
         claimed.add(kind);
-        const amount = kind === 'atrium' ? Number(result?.coin?.[38] ?? 0) : Number(result?.reward?.coin?.[2] ?? 0);
+        const amount = Number(result?.reward?.coin?.[2] ?? 0);
         if (!(amount > 0)) return 'SCRIPT_NOTHING_TO_COLLECT';
         report('SCRIPT_FREE_GIFT_AMOUNT', amount);
     }
@@ -928,9 +967,9 @@ class InterfaceAutomation {
                 { cookie: window?.NXAppInfo?.session_id || null });
             done.add(id);
             this.storage.set('communityBonusGiftIds', JSON.stringify([...done].slice(-200)));
-            report('SCRIPT_COMMUNITY_GIFTS_COLLECTED', ++claimed);
+            claimed++;
         }
-        if (!claimed && !token.stopped) return 'SCRIPT_NOTHING_TO_COLLECT';
+        if (!token.stopped) report('SCRIPT_COMMUNITY_GIFTS_COLLECTED', `${claimed}/${candidates.length}`);
     }
 
     async offerGifts(report, token, context = {}) {
@@ -1126,6 +1165,12 @@ class InterfaceAutomation {
     }
 
     async outland(settings, report, token) {
+        const interrupted = this.storage.get('outland:pendingBattle');
+        if (interrupted !== null) {
+            const error = new Error('SCRIPT_BOSS_INTERRUPTED');
+            error.rpcRequest = interrupted;
+            throw error;
+        }
         let { bosses } = await this.api.call('bossGetAll');
         if (settings.battles && Object.values(bosses).some(boss => !boss.mayRaid)) {
             this.battleCalculator.assertAvailable('get_boss');
@@ -1170,6 +1215,7 @@ class InterfaceAutomation {
                 report('SCRIPT_BOSS_TEAM', `${boss.id}: ${heroes.join(', ')}`);
                 report('SCRIPT_BOSS_ATTACK', boss.id);
                 const started = performance.now();
+                this.storage.set('outland:pendingBattle', JSON.stringify({ bossId: boss.id, startedAt: Date.now(), args }));
                 const battle = await this.api.call('bossAttack', args);
                 if (token.stopped) return;
                 const calculated = await this.battleCalculator.calculate(battle, 'get_boss');
@@ -1190,6 +1236,7 @@ class InterfaceAutomation {
                     token.stopped ? boss.id : `${boss.id}: 0`, { id: timerId, pending: false });
                 if (token.stopped) return;
                 await this.api.call('bossEndBattle', { result: calculated.result, progress: calculated.progress });
+                this.storage.remove('outland:pendingBattle');
                 report(calculated.result.win ? 'SCRIPT_BOSS_WON' : 'SCRIPT_BOSS_LOST', boss.id);
             }
             if (token.stopped) return;
@@ -1214,6 +1261,12 @@ class InterfaceAutomation {
     async tower(settings, report, token) {
         let info = await this.api.call('towerGetInfo');
         if (!info?.floor) throw new Error('SCRIPT_TOWER_UNAVAILABLE');
+        if (!token.stopped && info.mayFullSkip && Number(info.teamLevel) === 130 && Number(info.floorNumber) === 1) {
+            info = await this.api.call('towerFullSkip', { isFree: true });
+            if (token.stopped) return;
+            if (!info?.floor) throw new Error('SCRIPT_TOWER_UNAVAILABLE');
+            report('SCRIPT_TOWER_FAST_COLLECTED');
+        }
         const inventory = await this.api.call('inventoryGet');
         let skulls = inventory?.coin?.[7] || 0;
         let heroes, teams, favors;
@@ -1628,7 +1681,7 @@ class InterfaceScriptReferences {
     renameFolder(kind, id, language, name) { const items = this.list(kind), folder = items.find(item => item.id === id && item.folder); if (folder) { (folder.names ??= {})[language] = name.trim(); this.save(kind, items); } }
     add(kind, section) {
         const items = this.list(kind);
-        if (!this.automation.definitions[section] || items.some(item => !item.folder && item.section === section)) return null;
+        if (!this.automation.definitions[section] || kind === 'restart' && section === 'RESTART' || items.some(item => !item.folder && item.section === section)) return null;
         const { enabled, ...settings } = this.automation.settings(section);
         const item = { id: crypto.randomUUID(), section, settings }; items.push(item); this.save(kind, items); return item;
     }
@@ -1650,7 +1703,7 @@ class InterfaceScriptReferences {
                 return folder;
             }
             const section = tree.scripts.get(node.id);
-            if (!section || !this.automation.definitions[section]) return null;
+            if (!section || !this.automation.definitions[section] || kind === 'restart' && section === 'RESTART') return null;
             let entry = items.find(item => !item.folder && item.section === section);
             if (!entry) { const { enabled, ...settings } = this.automation.settings(section); entry = { id: crypto.randomUUID(), section, settings }; }
             place(entry, parent); return entry;

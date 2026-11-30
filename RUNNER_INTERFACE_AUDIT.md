@@ -5,6 +5,24 @@
 
 **Актуальний план:** див. `TODO.md`, розділ «Актуальний план перенесення — 26.11.2026». Окремий виконавець щоденних завдань не створюємо; фарм спорядження — останній. Старі суперечливі кроки нижче є історією.
 
+29.11.2026, Interface 3.6.65: налаштування зупинки при загибелі перенесено із загальних у налаштування Підземелля; для відсутнього значення зберігається сумісність зі старим ключем акаунта. У грі не перевірено, тести не запускалися. Runner не змінено.
+
+29.11.2026, Interface 3.6.64: додано використання зілля за пріоритетом і лімітами палітри, з однаковим резервом кожного виду та послідовними пачками 100/10/1. Точну таблицю рівнів не встановлено; приблизний розрахунок і повторне читання героя допускають перевищення особистого ліміту останньою пачкою. HAR `potions-www.hero-wars.com.har` підтверджує RPC та досвід зіль; у грі реалізацію не перевірено, тести не запускалися. Runner не змінено.
+
+29.11.2026: HAR `potions-www.hero-wars.com.har` показує ручну прокачку героя 41 групою викликів `consumableUseHeroXp`: зілля 9/10/11/12 у кількостях 10/2/54/3 дають відповідно 500/600/81000/22500 досвіду. Гра передає вже обчислену кількість; джерело цільового досвіду не встановлено. Виконання зілля в Interface ще не підключено, тести не запускалися. Runner не змінено.
+
+29.11.2026, Interface 3.6.62: за журналом користувача відповідь `NotAvailable` з описом `up-to-date titanArenaProgress for user #...` для `titanArenaFarmDailyReward` обробляється як відсутність дій. У грі ще не перевірено; тести не запускалися. Runner не змінено.
+
+29.11.2026, Interface 3.6.58: додано попередній перегляд палітри для зілля досвіду з рівнем і полем ліміту на портреті та перестановкою героїв. Використання зілля ще не реалізовано; вигляд у грі не перевірено, тести не запускалися. Runner не змінено.
+
+27.11.2026, Interface 3.6.56: призов в Атріумі використовує доступні пачки 10/1 послідовно з перевіркою зупинки; за уточненням користувача пачки 100 там немає. У грі не перевірено, тести не запускалися. Runner не змінено.
+
+27.11.2026, Interface 3.6.55: за HAR `atrium-www.hero-wars.com.har` додано окремий збір нагород призовів через `gacha_farmOpenings`, доступність за `gacha_getInfo`. HAR підтверджує `gacha_open` з `pack: false` для одного призову та `pack: true` для десяти; наявний скрипт поки робить один призов. У грі не перевірено, тести не запускалися. Runner не змінено.
+
+27.11.2026, Interface 3.6.54: поповнення і одиночний призов Атріуму перенесено до окремого класу `Atrium` зі збереженням запитів і наявних ID скриптів. Запит отримання нагород за кількість призовів не знайдено у доступних HAR; метод залишено незавершеним до запису ручного отримання. У грі не перевірено, тести не запускалися. Runner не змінено.
+
+27.11.2026, Interface 3.6.53: додано окремий одиночний призов в Атріумі за наявності кристала душі (`coin[38]`, `gacha_open`, `free: true`, `pack: false`) за поточним Runner і `sequence-www.hero-wars.com.har`. Інтерфейс у грі не перевірено; тести не запускалися. Знахідки двох HAR внесено до TODO. Runner не змінено.
+
 
 26.11.2026, Interface 3.6.9: за рішенням користувача видалено довідковий сценарій «Рекорд сили героїв». Старі записи сценарію більше не відображаються в деревах; решта акаунтних налаштувань зберігається. Браузерні тести 98/98, словники перевірено; у грі ще не перевірено. Runner не змінено. Наступний крок — продовження перенесення скриптів.
 
@@ -195,3 +213,15 @@ Interface 3.6.19: InterfaceCollection.refresh reads its unit type with one RPC a
 Interface 3.6.20: removed the unused InterfaceCollection.add method; refresh populates the ID-indexed array. Browser fixtures 123/123; live-game validation pending.
 
 Interface 3.6.21: existing background palette preparation fills hero, titan and pet collections sequentially while no script or pending continuation is running, then preloads portraits. Hero palette shares the hero collection; failures in one collection do not prevent loading the others. Browser fixtures 124/124; real game validation pending. Runner unchanged.
+
+Interface 3.6.67: experimentally intercepts the game's NotEnough response for batches consisting only of consumableUseHeroXp calls and passes zero hero XP to its handler; the original request and error are logged to the console. This does not synchronize inventory or establish whether the game accepts the replacement response; live validation is pending. Tests were not run. Runner unchanged.
+
+Interface 3.6.76: hero XP refreshes inventory before each potion request. Hypothesis: inventory changed during the script; the available HAR does not establish the cause of NotEnough. Live validation pending; tests not run.
+
+Interface 3.6.80: after each successful hero skill upgrade, reads userGetInfo and calls the game's PlayerRefillableEntry.sync for skill points, located by runtime types and semantic metadata. Hero skill model synchronization remains unresolved. Live validation pending; tests not run.
+
+Interface 3.6.83: reuses the confirmed hero and user responses between skill upgrades, removes temporary skill inspection and routine startup/image console messages. Refill display synchronization was observed in game; hero skill level display remains stale until reload. Live validation of the request reduction remains pending; tests not run.
+
+Interface 3.6.84: script names in manual and reference trees display localized notices for known stale hero skill and potion displays. Notices are script metadata; they do not trigger a restart. Other scripts require evidence before adding a notice. Live validation pending; tests not run.
+
+Interface 3.6.88: energy-box logs report opened boxes without claiming zero energy when the reward is an item; already obtained daily offers are skipped using freeRewardObtained; unavailable clan prestige is not retried within the same pass unless quests progress; duplicate titan arena reward checks within one arena run are skipped until a state-changing action. Other runs can still make an initial reward check because the captured status does not prove availability. Live validation pending; tests not run; Runner unchanged.
