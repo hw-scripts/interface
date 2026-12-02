@@ -1123,6 +1123,182 @@
     class UserStorage {
         constructor(userId) {
             this.prefix = `${manifest.name}:${userId ?? 'default'}:`;
+            this.dirty = new Set();
+            this.pendingWrite = false;
+            for (const name of ['settings', 'scriptTree', 'startTree', 'autoTree']) {
+                let value;
+                try { value = JSON.parse(localStorage.getItem(this.prefix + name)); } catch { value = null; }
+                const initialize = name === 'settings'
+                    ? !value || typeof value !== 'object' || Array.isArray(value)
+                    : !Array.isArray(value);
+                if (initialize) value = name === 'settings' ? {} : [];
+                let property = this.observe(name, value);
+                Object.defineProperty(this, name, {
+                    enumerable: true,
+                    get: () => property,
+                    set: value => {
+                        if (!value || typeof value !== 'object') throw new TypeError(`${name} must be an object`);
+                        property = this.observe(name, value);
+                        this.markDirty(name);
+                    }
+                });
+                if (initialize) this.markDirty(name);
+            }
+        }
+        observe(name, value) {
+            const cache = new WeakMap();
+            const wrap = object => {
+                if (!object || typeof object !== 'object') return object;
+                if (cache.has(object)) return cache.get(object);
+                const proxy = new Proxy(object, {
+                    get: (target, key) => wrap(Reflect.get(target, key)),
+                    set: (target, key, next) => {
+                        const result = Reflect.set(target, key, next);
+                        if (result) this.markDirty(name);
+                        return result;
+                    },
+                    deleteProperty: (target, key) => {
+                        const exists = Object.hasOwn(target, key);
+                        const result = Reflect.deleteProperty(target, key);
+                        if (result && exists) this.markDirty(name);
+                        return result;
+                    }
+                });
+                cache.set(object, proxy);
+                return proxy;
+            };
+            return wrap(value);
+        }
+        markDirty(name) {
+            this.dirty.add(name);
+            if (this.pendingWrite) return;
+            this.pendingWrite = true;
+            const write = () => { this.pendingWrite = false; this.flush(); };
+            if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(write);
+            else window.setTimeout(write, 0);
+        }
+        flush() {
+            for (const name of this.dirty) {
+                localStorage.setItem(this.prefix + name, JSON.stringify(this[name]));
+                this.dirty.delete(name);
+            }
+        }
+        settingsGet(key) {
+            return this.settings[key];
+        }
+        settingSet(key, value) {
+            this.settings[key] = value;
+        }
+        treeGet(tree, path = []) {
+            if (!['scriptTree', 'startTree', 'autoTree'].includes(tree) || !Array.isArray(path))
+                throw new TypeError('Invalid tree or path');
+            let node = this[tree];
+            for (const index of path) {
+                const children = Array.isArray(node) ? node : node?.children;
+                if (!Array.isArray(children) || !Number.isInteger(index) || index < 0 || index >= children.length)
+                    throw new RangeError('Invalid tree path');
+                node = children[index];
+            }
+            return node;
+        }
+        treeAdd(tree, parentPath, node, index) {
+            const parent = this.treeGet(tree, parentPath);
+            const children = Array.isArray(parent) ? parent : parent?.children;
+            if (!Array.isArray(children)) throw new TypeError('Parent is not a folder');
+            if (!node || typeof node !== 'object' || Array.isArray(node)) throw new TypeError('Invalid node');
+            if (index === undefined) index = children.length;
+            if (!Number.isInteger(index) || index < 0 || index > children.length) throw new RangeError('Invalid position');
+            const copy = JSON.parse(JSON.stringify(node));
+            const identifyFolders = item => {
+                if (!Array.isArray(item.children)) return;
+                item.id ??= crypto.randomUUID();
+                for (const child of item.children) identifyFolders(child);
+            };
+            identifyFolders(copy);
+            children.splice(index, 0, copy);
+            this.treeChangeFolders(tree, parentPath);
+        }
+        treeRemove(tree, path) {
+            if (!Array.isArray(path) || !path.length) throw new RangeError('Cannot remove tree root');
+            const node = this.treeGet(tree, path);
+            const parent = this.treeGet(tree, path.slice(0, -1));
+            (Array.isArray(parent) ? parent : parent.children).splice(path[path.length - 1], 1);
+            this.treeChangeFolders(tree, path.slice(0, -1));
+            return node;
+        }
+        treeMove(tree, path, parentPath, index) {
+            if (!Array.isArray(path) || !path.length || !Array.isArray(parentPath)) throw new RangeError('Invalid tree path');
+            if (parentPath.length >= path.length && path.every((part, i) => parentPath[i] === part))
+                throw new RangeError('Cannot move a node into itself');
+            const node = this.treeGet(tree, path);
+            const source = this.treeGet(tree, path.slice(0, -1));
+            const destination = this.treeGet(tree, parentPath);
+            const from = Array.isArray(source) ? source : source.children;
+            const to = Array.isArray(destination) ? destination : destination?.children;
+            if (!Array.isArray(to)) throw new TypeError('Parent is not a folder');
+            if (index === undefined) index = to.length;
+            if (!Number.isInteger(index) || index < 0 || index > to.length) throw new RangeError('Invalid position');
+            const affected = [];
+            if (tree === 'startTree' || tree === 'autoTree') {
+                for (const folderPath of [path.slice(0, -1), parentPath])
+                    for (let length = 1; length <= folderPath.length; length++)
+                        affected.push(this.treeGet(tree, folderPath.slice(0, length)));
+            }
+            const oldIndex = path[path.length - 1];
+            from.splice(oldIndex, 1);
+            if (from === to && oldIndex < index) index--;
+            to.splice(index, 0, node);
+            for (const folder of new Set(affected)) folder.id = crypto.randomUUID();
+        }
+        treeRename(tree, path, name) {
+            const node = this.treeGet(tree, path);
+            if (!Array.isArray(node?.children) || typeof name !== 'string') throw new TypeError('Invalid folder or name');
+            node.name = name;
+            this.treeChangeFolders(tree, path);
+        }
+        treeChangeFolders(tree, path) {
+            if (tree !== 'startTree' && tree !== 'autoTree') return;
+            for (let length = 1; length <= path.length; length++) {
+                const folder = this.treeGet(tree, path.slice(0, length));
+                if (Array.isArray(folder?.children)) folder.id = crypto.randomUUID();
+            }
+        }
+        treeFindScript(tree, scriptName) {
+            const find = nodes => {
+                for (const node of nodes) {
+                    if (node.scriptName === scriptName) return node;
+                    if (Array.isArray(node.children)) {
+                        const found = find(node.children);
+                        if (found) return found;
+                    }
+                }
+            };
+            return find(this.treeGet(tree));
+        }
+        scriptGet(scriptName, param) { return this.treeFindScript('scriptTree', scriptName)?.params?.[param]; }
+        scriptSet(scriptName, param, value) { this.treeSetParam('scriptTree', scriptName, param, value); }
+        startGet(scriptName, param) { return this.treeFindScript('startTree', scriptName)?.params?.[param]; }
+        startSet(scriptName, param, value) { this.treeSetParam('startTree', scriptName, param, value); }
+        autoGet(scriptName, param) { return this.treeFindScript('autoTree', scriptName)?.params?.[param]; }
+        autoSet(scriptName, param, value) { this.treeSetParam('autoTree', scriptName, param, value); }
+        treeSetParam(tree, scriptName, param, value) {
+            const node = this.treeFindScript(tree, scriptName);
+            if (!node) throw new RangeError('Script not found');
+            node.params ??= {};
+            node.params[param] = value;
+            if (tree === 'startTree' || tree === 'autoTree') {
+                const visit = (nodes, path = []) => {
+                    for (let i = 0; i < nodes.length; i++) {
+                        if (nodes[i] === node) return path;
+                        if (Array.isArray(nodes[i].children)) {
+                            const found = visit(nodes[i].children, [...path, i]);
+                            if (found) return found;
+                        }
+                    }
+                };
+                const path = visit(this.treeGet(tree));
+                if (path) this.treeChangeFolders(tree, path);
+            }
         }
         getItem(key) {
             return localStorage.getItem(this.prefix + key);
