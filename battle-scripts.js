@@ -95,28 +95,14 @@ class InterfaceTitanScripts extends InterfaceScriptGroup {
     }
 
     async titanArena(settings, report, token) {
-        const tests = Number(settings.testBattles), retries = Number(settings.retryBattles);
-        if (!Number.isSafeInteger(tests) || tests < 0 || tests > 100 ||
-            !Number.isSafeInteger(retries) || retries < 0 || retries > 100) throw new Error('SCRIPT_UPGRADE_INVALID_LIMIT');
         let status = await this.api.call('titanArenaGetStatus');
         if (token.stopped) return;
         await this.titanArenaRewards(report, token);
         if (token.stopped || status?.status === 'disabled' || status?.status === 'peace_time') return;
-        const teams = await this.api.call('teamGetAll');
-        if (token.stopped) return;
-        const titans = teams?.titan_arena;
-        if (!Array.isArray(titans) || !titans.length) throw new Error('SCRIPT_TITAN_ARENA_NO_TEAM');
-        this.battleCalculator.assertAvailable('get_titanClanPvp');
-        let checked = false, unresolved = false;
         const calculate = async battle => {
             const result = await this.battleCalculator.calculate(battle, 'get_titanClanPvp');
             if (!result?.result || !Array.isArray(result.progress)) throw new Error('SCRIPT_BATTLE_UNAVAILABLE');
             return result;
-        };
-        const wait = async (started, seconds) => {
-            const until = started + Math.max(0, Number(seconds) || 0) * 1000;
-            while (!token.stopped && performance.now() < until)
-                await new Promise(resolve => setTimeout(resolve, Math.min(250, until - performance.now())));
         };
         while (!token.stopped) {
             if (!status || status.status === 'disabled' || status.status === 'peace_time') {
@@ -125,10 +111,20 @@ class InterfaceTitanScripts extends InterfaceScriptGroup {
             }
             report('SCRIPT_TITAN_ARENA_TIER', status.tier);
             if (status.status === 'completed_tier') {
-                status = await this.api.call('titanArenaCompleteTier'); checked = false; continue;
+                const previousTier = status.tier;
+                status = await this.api.call('titanArenaCompleteTier');
+                if (token.stopped) return;
+                await this.titanArenaRewards(report, token);
+                if (token.stopped) return;
+                if (!status || status.status === 'completed_tier' && String(status.tier) === String(previousTier)) throw new Error('SCRIPT_API_ERROR');
+                continue;
             }
             if (status.canRaid) {
-                const raid = await this.api.call('titanArenaStartRaid', { titans });
+                this.battleCalculator.assertAvailable('get_titanClanPvp');
+                const defenders = Object.keys(status.defenders ?? {}).map(Number);
+                if (!defenders.length || defenders.some(id => !Number.isSafeInteger(id) || id <= 0))
+                    throw new Error('SCRIPT_TITAN_ARENA_NO_TEAM');
+                const raid = await this.api.call('titanArenaStartRaid', { titans: defenders });
                 if (token.stopped) return;
                 if (!raid?.attackers || !raid.rivals || !Object.keys(raid.rivals).length) throw new Error('SCRIPT_API_ERROR');
                 const results = {};
@@ -144,54 +140,19 @@ class InterfaceTitanScripts extends InterfaceScriptGroup {
                 const response = await this.api.call('titanArenaEndRaid', { results });
                 if (token.stopped) return;
                 const scores = response?.results;
-                if (!scores || !Object.keys(scores).length) throw new Error('SCRIPT_API_ERROR');
-                if (Object.values(scores).every(value => Number(value.attackScore) >= 250)) {
-                    status = await this.api.call('titanArenaCompleteTier'); checked = false;
-                } else status = await this.api.call('titanArenaGetStatus');
+                if (!scores || rivals.some(([id]) => scores[id]?.attackScore == null || !Number.isFinite(Number(scores[id].attackScore)))) throw new Error('SCRIPT_API_ERROR');
+                await this.titanArenaRewards(report, token);
+                if (token.stopped) return;
+                if (rivals.some(([id]) => Number(scores[id].attackScore) < 250)) return 'SCRIPT_TITAN_ARENA_MANUAL_BATTLES';
+                const previousTier = status.tier;
+                status = await this.api.call('titanArenaCompleteTier');
+                if (token.stopped) return;
+                await this.titanArenaRewards(report, token);
+                if (token.stopped) return;
+                if (!status || status.status === 'completed_tier' && String(status.tier) === String(previousTier)) throw new Error('SCRIPT_API_ERROR');
                 continue;
             }
-            if (checked) {
-                await this.titanArenaRewards(report, token);
-                if (unresolved) return 'SCRIPT_TITAN_ARENA_NO_WIN';
-                return;
-            }
-            if (!status.rivals || typeof status.rivals !== 'object') throw new Error('SCRIPT_API_ERROR');
-            const rivals = Object.keys(status.rivals).filter(id => Number(status.rivals[id].attackScore) < 250).reverse();
-            for (const rivalId of rivals) {
-                if (token.stopped) return;
-                let started = performance.now();
-                let response = await this.api.call('titanArenaStartBattle', { rivalId, titans });
-                if (token.stopped) return;
-                let battle = response?.battle;
-                if (!battle) throw new Error('SCRIPT_API_ERROR');
-                let calculated = await calculate(battle), possible = !!calculated.result.win;
-                for (let n = 0; n < tests && !possible && !token.stopped; n++) {
-                    const trial = structuredClone(battle);
-                    trial.seed = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1001);
-                    if ((await calculate(trial)).result.win) possible = true;
-                }
-                let remaining = possible ? retries : 0;
-                while (!calculated.result.win && remaining-- > 0 && !token.stopped) {
-                    started = performance.now();
-                    response = await this.api.call('titanArenaStartBattle', { rivalId, titans });
-                    if (token.stopped) return;
-                    if (!response?.battle) throw new Error('SCRIPT_API_ERROR');
-                    calculated = await calculate(response.battle);
-                }
-                if (token.stopped) return;
-                if (!calculated.result.win) {
-                    unresolved = true;
-                    report('SCRIPT_TITAN_ARENA_NO_WIN', rivalId);
-                    continue;
-                }
-                await wait(started, calculated.waitSeconds);
-                if (token.stopped) return;
-                const result = await this.api.call('titanArenaEndBattle', { progress: calculated.progress, result: calculated.result, rivalId });
-                report('SCRIPT_TITAN_ARENA_SCORE', `${rivalId}: ${result?.attackScore ?? 0}`);
-            }
-            if (token.stopped) return;
-            checked = true;
-            status = await this.api.call('titanArenaGetStatus');
+            return 'SCRIPT_TITAN_ARENA_MANUAL_BATTLES';
         }
     }
 

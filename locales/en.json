@@ -765,5 +765,14 @@
     "SCRIPT_OPTION_RESERVEPOTIONS":  "Reserve of each potion type (0 = no reserve)",
     "SCRIPT_HERO_SKILLS_DISPLAY_NOTICE":  "After upgrading skills, the game may show outdated skill levels. Reload to refresh the display.",
     "SCRIPT_HERO_XP_DISPLAY_NOTICE":  "After using potions, the game may show outdated hero levels and potion counts. Reload to refresh the display.",
-    "SCRIPT_HERO_XP_UPGRADED":  "Heroes / potions"
+    "SCRIPT_HERO_XP_UPGRADED":  "Heroes / potions",
+    "NAV_HERO_TITAN_GIFT":  "Gift of the Elements",
+    "SCRIPT_TITAN_ARENA_MANUAL_BATTLES":  "Raid unavailable. Play individual battles manually.",
+    "SCRIPT_INVENTORY_CHOICE_TITLE":  "Selectable boxes",
+    "SCRIPT_INVENTORY_CHOICE_HINT":  "Enter shares such as 3/1. Leave empty for equal shares.",
+    "SCRIPT_INVENTORY_CHOICE_ENABLE":  "Enable distribution",
+    "SCRIPT_INVENTORY_CHOICE_EMPTY":  "No selectable boxes found.",
+    "SCRIPT_INVENTORY_CHOICE_INVALID":  "Enter shares with at least one positive number.",
+    "SCRIPT_INVENTORY_CHOICE_STALE":  "Rewards changed. Check the box settings.",
+    "SCRIPT_OPTION_RECORDEDBOXES":  "Open titan artifact, prestige and titan development chests"
 }

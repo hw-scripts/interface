@@ -3625,13 +3625,13 @@
                              "ru":  "Сохранить лог"
                          },
     "NAV_COMMUNITY_GIFTS":  {
-                                "uk":  "Подарунки Community",
                                 "en":  "Community gifts",
+                                "uk":  "Подарунки Community",
                                 "ru":  "Подарки Community"
                             },
     "SCRIPT_OPTION_INCLUDECOMMUNITYGIFTS":  {
-                                                "uk":  "Збирати подарунки Community",
                                                 "en":  "Collect Community gifts",
+                                                "uk":  "Збирати подарунки Community",
                                                 "ru":  "Собирать подарки Community"
                                             },
     "MENU_STARTUP":  {
@@ -3690,8 +3690,8 @@
                                     "ru":  "Отправлено"
                                 },
     "SCRIPT_COMMUNITY_GIFTS_COLLECTED":  {
-                                             "uk":  "Зібрано",
                                              "en":  "Collected",
+                                             "uk":  "Зібрано",
                                              "ru":  "Собрано"
                                          },
     "SCRIPT_OPTION_BLOCKPENDINGTIMERS":  {
@@ -3819,19 +3819,64 @@
                                          "uk":  "Резерв кожного виду зілля (0 = без резерву)",
                                          "ru":  "Резерв каждого вида зелья (0 = без резерва)"
                                      },
-    "SCRIPT_HERO_SKILLS_DISPLAY_NOTICE": {
-        "en": "After upgrading skills, the game may show outdated skill levels. Reload to refresh the display.",
-        "uk": "Після покращення навичок гра може показувати застарілі рівні. Перезавантажте гру, щоб оновити відображення.",
-        "ru": "После улучшения навыков игра может показывать устаревшие уровни. Перезагрузите игру, чтобы обновить отображение."
-    },
-    "SCRIPT_HERO_XP_DISPLAY_NOTICE": {
-        "en": "After using potions, the game may show outdated hero levels and potion counts. Reload to refresh the display.",
-        "uk": "Після використання зілля гра може показувати застарілі рівні героїв і кількість зілля. Перезавантажте гру, щоб оновити відображення.",
-        "ru": "После использования зелий игра может показывать устаревшие уровни героев и количество зелий. Перезагрузите игру, чтобы обновить отображение."
-    },
+    "SCRIPT_HERO_SKILLS_DISPLAY_NOTICE":  {
+                                              "en":  "After upgrading skills, the game may show outdated skill levels. Reload to refresh the display.",
+                                              "uk":  "Після покращення навичок гра може показувати застарілі рівні. Перезавантажте гру, щоб оновити відображення.",
+                                              "ru":  "После улучшения навыков игра может показывать устаревшие уровни. Перезагрузите игру, чтобы обновить отображение."
+                                          },
+    "SCRIPT_HERO_XP_DISPLAY_NOTICE":  {
+                                          "en":  "After using potions, the game may show outdated hero levels and potion counts. Reload to refresh the display.",
+                                          "uk":  "Після використання зілля гра може показувати застарілі рівні героїв і кількість зілля. Перезавантажте гру, щоб оновити відображення.",
+                                          "ru":  "После использования зелий игра может показывать устаревшие уровни героев и количество зелий. Перезагрузите игру, чтобы обновить отображение."
+                                      },
     "SCRIPT_HERO_XP_UPGRADED":  {
                                     "en":  "Heroes / potions",
                                     "uk":  "Герої / зілля",
                                     "ru":  "Герои / зелья"
-                                }
+                                },
+    "NAV_HERO_TITAN_GIFT":  {
+                                "en":  "Gift of the Elements",
+                                "uk":  "Дар стихій",
+                                "ru":  "Дар стихий"
+                            },
+    "SCRIPT_TITAN_ARENA_MANUAL_BATTLES":  {
+                                              "en":  "Raid unavailable. Play individual battles manually.",
+                                              "uk":  "Рейд недоступний. Одиночні бої проходьте вручну",
+                                              "ru":  "Рейд недоступен. Одиночные бои проходите вручную"
+                                          },
+    "SCRIPT_INVENTORY_CHOICE_TITLE":  {
+                                          "en":  "Selectable boxes",
+                                          "uk":  "Вибіркові скрині",
+                                          "ru":  "Сундуки с выбором"
+                                      },
+    "SCRIPT_INVENTORY_CHOICE_HINT":  {
+                                         "en":  "Enter shares such as 3/1. Leave empty for equal shares.",
+                                         "uk":  "Введіть долі, наприклад 3/1. Порожнє поле — рівні долі.",
+                                         "ru":  "Введите доли, например 3/1. Пустое поле — равные доли."
+                                     },
+    "SCRIPT_INVENTORY_CHOICE_ENABLE":  {
+                                           "en":  "Enable distribution",
+                                           "uk":  "Увімкнути розподіл",
+                                           "ru":  "Включить распределение"
+                                       },
+    "SCRIPT_INVENTORY_CHOICE_EMPTY":  {
+                                          "en":  "No selectable boxes found.",
+                                          "uk":  "Вибіркових скринь не знайдено.",
+                                          "ru":  "Сундуки с выбором не найдены."
+                                      },
+    "SCRIPT_INVENTORY_CHOICE_INVALID":  {
+                                            "en":  "Enter shares with at least one positive number.",
+                                            "uk":  "Введіть долі, щонайменше одна має бути додатною.",
+                                            "ru":  "Введите доли, хотя бы одна должна быть положительной."
+                                        },
+    "SCRIPT_INVENTORY_CHOICE_STALE":  {
+                                          "en":  "Rewards changed. Check the box settings.",
+                                          "uk":  "Варіанти нагород змінилися. Перевірте налаштування скрині.",
+                                          "ru":  "Варианты наград изменились. Проверьте настройки сундука."
+                                      },
+    "SCRIPT_OPTION_RECORDEDBOXES":  {
+                                        "en":  "Open titan artifact, prestige and titan development chests",
+                                        "uk":  "Відкривати скрині артефактів титанів, престижу та розвитку титанів",
+                                        "ru":  "Открывать сундуки артефактов титанов, престижа и развития титанов"
+                                    }
 }

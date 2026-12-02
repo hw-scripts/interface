@@ -765,5 +765,14 @@
     "SCRIPT_OPTION_RESERVEPOTIONS":  "Резерв каждого вида зелья (0 = без резерва)",
     "SCRIPT_HERO_SKILLS_DISPLAY_NOTICE":  "После улучшения навыков игра может показывать устаревшие уровни. Перезагрузите игру, чтобы обновить отображение.",
     "SCRIPT_HERO_XP_DISPLAY_NOTICE":  "После использования зелий игра может показывать устаревшие уровни героев и количество зелий. Перезагрузите игру, чтобы обновить отображение.",
-    "SCRIPT_HERO_XP_UPGRADED":  "Герои / зелья"
+    "SCRIPT_HERO_XP_UPGRADED":  "Герои / зелья",
+    "NAV_HERO_TITAN_GIFT":  "Дар стихий",
+    "SCRIPT_TITAN_ARENA_MANUAL_BATTLES":  "Рейд недоступен. Одиночные бои проходите вручную",
+    "SCRIPT_INVENTORY_CHOICE_TITLE":  "Сундуки с выбором",
+    "SCRIPT_INVENTORY_CHOICE_HINT":  "Введите доли, например 3/1. Пустое поле — равные доли.",
+    "SCRIPT_INVENTORY_CHOICE_ENABLE":  "Включить распределение",
+    "SCRIPT_INVENTORY_CHOICE_EMPTY":  "Сундуки с выбором не найдены.",
+    "SCRIPT_INVENTORY_CHOICE_INVALID":  "Введите доли, хотя бы одна должна быть положительной.",
+    "SCRIPT_INVENTORY_CHOICE_STALE":  "Варианты наград изменились. Проверьте настройки сундука.",
+    "SCRIPT_OPTION_RECORDEDBOXES":  "Открывать сундуки артефактов титанов, престижа и развития титанов"
 }

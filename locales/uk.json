@@ -765,5 +765,14 @@
     "SCRIPT_OPTION_RESERVEPOTIONS":  "Резерв кожного виду зілля (0 = без резерву)",
     "SCRIPT_HERO_SKILLS_DISPLAY_NOTICE":  "Після покращення навичок гра може показувати застарілі рівні. Перезавантажте гру, щоб оновити відображення.",
     "SCRIPT_HERO_XP_DISPLAY_NOTICE":  "Після використання зілля гра може показувати застарілі рівні героїв і кількість зілля. Перезавантажте гру, щоб оновити відображення.",
-    "SCRIPT_HERO_XP_UPGRADED":  "Герої / зілля"
+    "SCRIPT_HERO_XP_UPGRADED":  "Герої / зілля",
+    "NAV_HERO_TITAN_GIFT":  "Дар стихій",
+    "SCRIPT_TITAN_ARENA_MANUAL_BATTLES":  "Рейд недоступний. Одиночні бої проходьте вручну",
+    "SCRIPT_INVENTORY_CHOICE_TITLE":  "Вибіркові скрині",
+    "SCRIPT_INVENTORY_CHOICE_HINT":  "Введіть долі, наприклад 3/1. Порожнє поле — рівні долі.",
+    "SCRIPT_INVENTORY_CHOICE_ENABLE":  "Увімкнути розподіл",
+    "SCRIPT_INVENTORY_CHOICE_EMPTY":  "Вибіркових скринь не знайдено.",
+    "SCRIPT_INVENTORY_CHOICE_INVALID":  "Введіть долі, щонайменше одна має бути додатною.",
+    "SCRIPT_INVENTORY_CHOICE_STALE":  "Варіанти нагород змінилися. Перевірте налаштування скрині.",
+    "SCRIPT_OPTION_RECORDEDBOXES":  "Відкривати скрині артефактів титанів, престижу та розвитку титанів"
 }

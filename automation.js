@@ -207,7 +207,7 @@ class InterfaceAutomation {
             if (this.running?.stopped) throw new Error('SCRIPT_STOPPED');
             const readOnly = new Set(['userGetInfo', 'expeditionGet', 'dailyBonusGetInfo',
                 'mailGetAll', 'questGetAll', 'battlePass_getInfo', 'battlePass_getSpecial',
-                'bossGetAll', 'heroGetAll', 'pet_getAll', 'teamGetAll', 'teamGetFavor', 'inventoryGet',
+                'bossGetAll', 'heroGetAll', 'pet_getAll', 'teamGetAll', 'teamGetFavor', 'inventoryGet', 'titanSpirit_getAll',
                 'powerTournament_getState', 'saleShowcase_rewardInfo', 'newYearGiftGet', 'adventure_getInfo', 'adventureSolo_getInfo', 'clanRaid_getInfo', 'titanArenaGetStatus', 'towerGetInfo', 'dungeonGetInfo', 'clanGetInfo', 'clanGetAvailableDailyGifts', 'titanGetAll', 'specialOffer_getAll', 'offerGetAll', 'shopGetAll', 'subscriptionGetInfo', 'zeppelinGiftGet', 'adventure_raidGetInfo', 'gacha_getInfo']);
             let response;
             try { response = await api.call(name, args, context); }
@@ -259,13 +259,13 @@ class InterfaceAutomation {
             // Temporarily disabled: newYearGiftGet is unavailable. Restore the original action when it returns.
             // NEW_YEAR_GIFTS: { fields: {}, run: (s, r, t) => new InterfaceSeasonalGifts(this.api).run(r, t) },
             ENERGY_BOXES: { fields: { maxBoxes: 1, targetEnergy: 100 }, run: (s, r, t) => new InterfaceEnergyBoxes(this.api).run(s, r, t) },
-            INVENTORY_BOXES: { fields: { equipmentBoxes: true, randomBoxes: true, artifactBoxes: true }, run: (s, r, t) => this.openInventoryBoxes(s, r, t) },
+            INVENTORY_BOXES: { fields: {}, run: (s, r, t) => this.openInventoryBoxes(s, r, t) },
             HERO_ARTIFACT_UPGRADE: { fields: { levels: 10 }, run: (s, r, t) => this.upgradeCosmetics('heroArtifact', s, r, t) },
             TITAN_ARTIFACT_UPGRADE: { fields: { levels: 1 }, run: (s, r, t) => this.upgradeCosmetics('titanArtifact', s, r, t) },
             HERO_SKIN_UPGRADE: { fields: { levels: 10 }, run: (s, r, t) => this.upgradeCosmetics('heroSkin', s, r, t) },
             ASGARD_MINIONS: { fields: {}, run: (s, r, t) => new InterfaceAsgardScripts(this).asgardMinions(r, t) },
             TITAN_ARENA_REWARDS: { fields: {}, run: (s, r, t) => new InterfaceTitanScripts(this).titanArenaRewards(r, t) },
-            TITAN_ARENA: { fields: { testBattles: 10, retryBattles: 10 }, run: (s, r, t) => new InterfaceTitanScripts(this).titanArena(s, r, t) },
+            TITAN_ARENA: { fields: {}, run: (s, r, t) => new InterfaceTitanScripts(this).titanArena(s, r, t) },
             ADVENTURE: { fields: { path: '', testBattles: 10, retryBattles: 10 }, run: (s, r, t) => new InterfaceAdventureScripts(this).adventure(false, s, r, t) },
             ADVENTURE_SOLO: { fields: { path: '', testBattles: 10, retryBattles: 10 }, run: (s, r, t) => new InterfaceAdventureScripts(this).adventure(true, s, r, t) },
             CAMPAIGN: { fields: { missions: '', raidCampaign: true }, run: (s, r, t) => new InterfaceCampaignScripts(this).campaign(s, r, t) },
@@ -317,6 +317,7 @@ class InterfaceAutomation {
                 run: (settings, report, token) => this.upgradeHeroSkills(settings, report, token)
             },
             HERO_XP: { displayNotice: 'SCRIPT_HERO_XP_DISPLAY_NOTICE', fields: { reservePotions: 0 }, run: (settings, report, token) => new InterfaceHeroExperience(this.api, this.storage).run(settings, report, token) },
+            HERO_TITAN_GIFT: { fields: {}, run: (settings, report, token) => this.upgradeTitanGift(report, token) },
             HERO_UPGRADE: {
                 fields: { energyBudget: 0, reserveEnergy: 0, reserveGold: 0 },
                 run: (settings, report, token) => new InterfaceHeroUpgrade(this.api).run(settings, report, token)
@@ -387,6 +388,9 @@ class InterfaceAutomation {
         const ids = this.heroSkillOrder();
         const skillLibrary = this.game.lib?.skill;
         if (!skillLibrary) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        let controls;
+        try { controls = JSON.parse(this.storage.get('heroSkills:order:controls') || '{}'); }
+        catch { controls = {}; }
         let done = 0;
         let heroes = await this.api.call('heroGetAll');
         if (token.stopped) return;
@@ -401,9 +405,10 @@ class InterfaceAutomation {
                 const hero = heroes?.[heroId];
                 if (!hero || !hero.skills || !Number.isFinite(Number(hero.level))) continue;
                 for (const [id, current] of Object.entries(hero.skills)) {
+                    if (controls?.[heroId]?.[`skill:${id}`] === false) continue;
                     const tier = Number(skillLibrary[id]?.tier), level = Number(current);
                     if (!Number.isInteger(tier) || tier < 1 || tier > 4 || !Number.isInteger(level) || level < 0 ||
-                        Number(hero.color) < [1, 2, 4, 7][tier - 1] || level >= Number(hero.level)) continue;
+                        Number(hero.color) < [1, 2, 4, 7][tier - 1] || level >= Math.max(0, Number(hero.level) - [0, 0, 20, 40][tier - 1])) continue;
                     const price = Math.ceil(573 * level ** 0.9 + level ** 2.379);
                     if (Number.isFinite(price) && gold >= price) { choice = { heroId, tier, skillId: id, level }; break; }
                 }
@@ -425,6 +430,46 @@ class InterfaceAutomation {
         if (!done) return 'SCRIPT_NOTHING_TO_COLLECT';
     }
 
+    async upgradeTitanGift(report, token) {
+        const library = this.game.lib?.titanGift;
+        if (!library) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        let controls;
+        try { controls = JSON.parse(this.storage.get('heroTitanGift:order:controls') || '{}'); } catch { controls = {}; }
+        let count = 0;
+        for (const id of this.heroTitanGiftOrder()) {
+            if (token.stopped) return;
+            if (controls?.[id]?.gift === false) continue;
+            while (!token.stopped) {
+                const heroes = await this.api.call('heroGetAll');
+                if (token.stopped) return;
+                const hero = heroes?.[id];
+                const level = Number(hero?.titanGiftLevel);
+                if (!hero || !Number.isSafeInteger(level) || level < 0) throw new Error('SCRIPT_API_ERROR');
+                if (level >= 30) break;
+                const cost = level === 0 ? { gold: 7000, consumable: { 24: 250 } } : library[level]?.cost;
+                const goldCost = Number(cost?.gold), resourceCost = Number(cost?.consumable?.[24]);
+                if (!Number.isSafeInteger(goldCost) || goldCost < 0 || !Number.isSafeInteger(resourceCost) || resourceCost < 0)
+                    throw new Error('SCRIPT_LIBRARY_NOT_READY');
+                const user = await this.api.call('userGetInfo');
+                if (token.stopped) return;
+                const inventory = await this.api.call('inventoryGet');
+                if (token.stopped) return;
+                const gold = Number(user?.gold), resource = Number(inventory?.consumable?.[24] ?? 0);
+                if (!Number.isSafeInteger(gold) || gold < 0 || !Number.isSafeInteger(resource) || resource < 0) throw new Error('SCRIPT_API_ERROR');
+                if (gold < goldCost || resource < resourceCost) break;
+                await this.api.call('heroTitanGiftLevelUp', { heroId: id });
+                this.mutationRevision++;
+                if (token.stopped) return;
+                const updated = await this.api.call('heroGetAll');
+                if (token.stopped) return;
+                if (Number(updated?.[id]?.titanGiftLevel) !== level + 1) throw new Error('SCRIPT_API_ERROR');
+                interfaceHeroes[id]?.update(updated[id]);
+                report('SCRIPT_SKILLS_UPGRADED', ++count);
+            }
+        }
+        if (!count) return 'SCRIPT_NOTHING_TO_COLLECT';
+    }
+
     restartBlockReason(settings) {
         const context = this.restartContext ?? {};
         if (settings.blockOnErrors !== false && context.hasErrors) return 'SCRIPT_RESTART_PREVIOUS_ERRORS';
@@ -443,7 +488,7 @@ class InterfaceAutomation {
         this.rewardFailures = [];
         const initialRevision = this.mutationRevision;
         try {
-            if (['TOWER', 'BOSS', 'CLAN_DUNGEON', 'TITAN_ARENA'].includes(section)) {
+            if (['TOWER', 'BOSS', 'CLAN_DUNGEON'].includes(section)) {
                 let dayEnd = Number(this.userInfo?.nextDayTs) * 1000;
                 if (!Number.isFinite(dayEnd) || dayEnd <= Date.now()) {
                     const user = await this.api.call('userGetInfo');
@@ -461,7 +506,7 @@ class InterfaceAutomation {
             let outcome = await this.definitions[section].run(overrideSettings ? { ...this.settings(section), ...overrideSettings } : this.settings(section), report, token);
             if (this.rewardFailures.length && !token.stopped) outcome = 'SCRIPT_REWARD_ERRORS';
             this.lastResult = { completed: !token.stopped && [undefined, 'SCRIPT_DONE',
-                'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED', 'SCRIPT_DAILY_BONUS_COLLECTED', 'SCRIPT_NOTHING_TO_COLLECT'].includes(outcome),
+                'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED', 'SCRIPT_DAILY_BONUS_COLLECTED', 'SCRIPT_NOTHING_TO_COLLECT', 'SCRIPT_TITAN_ARENA_MANUAL_BATTLES'].includes(outcome),
                 boundaries: this.boundaries, stopped: token.stopped, changed: this.mutationRevision !== initialRevision };
             report(token.stopped ? 'SCRIPT_STOPPED' : outcome || 'SCRIPT_DONE', undefined, { final: true });
         } catch (error) {
@@ -680,33 +725,84 @@ class InterfaceAutomation {
         if (!count) return 'SCRIPT_NOTHING_TO_COLLECT';
     }
 
+    static inventoryBoxes(library, inventory = { consumable: {} }) {
+        const definitions = library?.inventoryItem?.consumable;
+        if (!definitions || !library?.lootBox || !inventory?.consumable) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        return Object.entries(definitions).flatMap(([id, definition]) => {
+            const effect = definition?.effectDescription, lootBox = effect?.lootBox;
+            const drops = library.lootBox[lootBox]?.dropTable_client?.drop;
+            if (definition?.rewardType !== 'lootBox' || !lootBox || Number(definition.hidden) === 1 ||
+                !/chest|box|trophy|\u0441\u0443\u043d\u0434\u0443\u043a|\u0441\u043a\u0440\u0438\u043d|\u043d\u0430\u0431\u043e\u0440/i.test(`${lootBox} ${definition.assetTexture ?? ''} ${definition.label ?? ''}`) ||
+                /banner|flag|pattern|tournamentheroesbox|tournamenttitansbox/i.test(lootBox) ||
+                /banner|flag|pattern/i.test(definition.assetTexture ?? '') ||
+                (Array.isArray(drops) && drops.some(drop => drop?.reward?.banner || drop?.reward?.bannerStone)) ||
+                /\u0444\u043b\u0430\u0433|\u043f\u0440\u0430\u043f\u043e\u0440|\u0443\u0437\u043e\u0440|\u0432\u0456\u0437\u0435\u0440\u0443\u043d|\u0440\u0435\u0441\u0443\u0440\u0441\u0430\u043c\u0438 \u0433\u0435\u0440\u043e\u0435\u0432|\u0440\u0435\u0441\u0443\u0440\u0441\u0430\u043c\u0438 \u0442\u0438\u0442\u0430\u043d\u043e\u0432/i.test(definition.label ?? '')) return [];
+            const choices = effect.playerChoice === true && Array.isArray(drops) && drops.length &&
+                drops.every(drop => drop?.reward && typeof drop.reward === 'object' && Object.keys(drop.reward).length)
+                ? drops.map(drop => drop.reward) : null;
+            return [{ id, definition, choice: effect.playerChoice === true, choices,
+                amount: Number(inventory.consumable[id] ?? 0) }];
+        }).sort((a, b) => Number(a.id) - Number(b.id));
+    }
+
+    static allocateInventoryChoices(amount, text, count) {
+        if (!Number.isSafeInteger(amount) || amount < 0 || !Number.isSafeInteger(count) || count < 1 || typeof text !== 'string')
+            throw new RangeError('Invalid inventory distribution');
+        const numbers = text.match(/\d+/g) ?? [];
+        const weights = text.trim() ? Array.from({ length: count }, (_, i) => BigInt(numbers[i] ?? '0')) : Array(count).fill(1n);
+        const sum = weights.reduce((a, b) => a + b, 0n);
+        if (sum === 0n) throw new RangeError('Invalid inventory distribution');
+        const choices = weights.map((weight, index) => ({ index, amount: Number(BigInt(amount) * weight / sum),
+            remainder: BigInt(amount) * weight % sum }));
+        let remaining = amount - choices.reduce((total, choice) => total + choice.amount, 0);
+        const eligible = choices.filter(choice => choice.remainder > 0n);
+        while (remaining-- > 0) {
+            const index = Math.floor(Math.random() * eligible.length);
+            eligible.splice(index, 1)[0].amount++;
+        }
+        return choices.map(({ index, amount }) => ({ index, amount }));
+    }
+
     async openInventoryBoxes(settings, report, token) {
-        const inventory = await this.api.call('inventoryGet');
-        if (token.stopped) return;
-        const groups = [
-            [settings.equipmentBoxes, Array.from({length: 28}, (_, index) => 362 + index), null],
-            [settings.randomBoxes, [169,170,171,172,173,207,208,209,210,211,271,272], null],
-            [settings.artifactBoxes, [62,63,64], 4]
-        ];
+        const distributions = settings.choiceRatios ?? {};
+        if (!distributions || typeof distributions !== 'object' || Array.isArray(distributions)) throw new Error('SCRIPT_INVENTORY_CHOICE_INVALID');
+        const definitions = InterfaceAutomation.inventoryBoxes(this.game.lib);
+        for (const box of definitions.filter(box => box.choice && box.choices)) {
+            try { InterfaceAutomation.allocateInventoryChoices(0, distributions[box.id] ?? '', box.choices.length); }
+            catch { throw new Error('SCRIPT_INVENTORY_CHOICE_INVALID'); }
+        }
         let opened = 0;
-        for (const [enabled, ids, choice] of groups) {
-            if (!enabled) continue;
-            for (const libId of ids) {
-                let remaining = Number(inventory?.consumable?.[libId] ?? 0);
-                if (!Number.isSafeInteger(remaining) || remaining < 0) throw new Error('SCRIPT_API_ERROR');
-                while (remaining > 0) {
+        const seen = new Set();
+        while (!token.stopped) {
+            const inventory = await this.api.call('inventoryGet');
+            if (token.stopped) return;
+            if (!inventory || typeof inventory !== 'object' || Array.isArray(inventory) || !inventory.consumable) throw new Error('SCRIPT_API_ERROR');
+            const boxes = InterfaceAutomation.inventoryBoxes(this.game.lib, inventory).filter(box => box.amount > 0);
+            if (!boxes.length) break;
+            const state = JSON.stringify(boxes.map(box => [box.id, box.amount]));
+            if (seen.has(state)) throw new Error('SCRIPT_API_ERROR');
+            seen.add(state);
+            for (const box of boxes) {
+                if (token.stopped) return;
+                if (!Number.isSafeInteger(box.amount)) throw new Error('SCRIPT_API_ERROR');
+                if (box.choice && !box.choices) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+                let allocation;
+                try { allocation = box.choice ? InterfaceAutomation.allocateInventoryChoices(box.amount, distributions[box.id] ?? '', box.choices.length) : null; }
+                catch { throw new Error('SCRIPT_INVENTORY_CHOICE_INVALID'); }
+                const calls = allocation ?? [{ amount: box.amount }];
+                for (const choice of calls) {
                     if (token.stopped) return;
-                    const amount = remaining >= 100 ? 100 : remaining > 10 ? 10 : 1;
-                    const args = { libId, amount };
-                    if (choice !== null) args.playerRewardChoiceIndex = choice;
+                    if (!choice.amount) continue;
+                    const args = { libId: Number(box.id), amount: choice.amount };
+                    if (box.choice) args.playerRewardChoiceIndex = choice.index;
+                    else args.recursive = true;
                     await this.api.call('consumableUseLootBox', args);
-                    remaining -= amount;
-                    opened += amount;
+                    opened += choice.amount;
                     report('SCRIPT_RESOURCE_OPENED', opened);
                 }
             }
         }
-        if (!opened) return 'SCRIPT_NOTHING_TO_COLLECT';
+        if (!opened && !token.stopped) return 'SCRIPT_NOTHING_TO_COLLECT';
     }
 
     async buyHeroSouls(report, token) {
@@ -969,7 +1065,9 @@ class InterfaceAutomation {
             this.storage.set('communityBonusGiftIds', JSON.stringify([...done].slice(-200)));
             claimed++;
         }
-        if (!token.stopped) report('SCRIPT_COMMUNITY_GIFTS_COLLECTED', `${claimed}/${candidates.length}`);
+        if (!token.stopped) {
+            report('SCRIPT_COMMUNITY_GIFTS_COLLECTED', `${claimed}/${candidates.length}`);
+        }
     }
 
     async offerGifts(report, token, context = {}) {
@@ -1407,88 +1505,29 @@ class InterfaceAutomation {
 class InterfaceMenuTree {
     constructor(automation, storage, menuSections, navigationSections) {
         Object.assign(this, { automation, storage });
-        this.menu = new Set(menuSections.map(section => section.id));
         this.scripts = new Map(Object.keys(automation.definitions).map(section => [section.toLowerCase(), section]));
-        try { this.removedFolders = new Set(JSON.parse(storage.get('removedMenuFolders:v1') || '[]')); } catch { this.removedFolders = new Set(); }
-        this.folders = new Set(['scripts', 'navigation', 'collect_all', 'collection_main', 'collection_events', 'collection_resources', 'collection_exchange', 'collection_other']);
-        for (const id of this.removedFolders) this.folders.delete(id);
-        const categories = {
-            collection_main: ['QUEST_REWARDS', 'MAIL', 'GRAND_ARENA_COINS', 'SOUL_ATRIUM_REFILL'],
-            collection_events: ['COMMUNITY_GIFTS', 'OFFER_GIFTS', 'FREE_OFFER_STAGES', 'BATTLE_PASS_REWARDS', 'SUBSCRIPTION_GIFT', 'ZEPPELIN_GIFT', 'NEW_YEAR_GIFTS', 'POWER_TOURNAMENT_REWARDS', 'TITAN_ARENA_REWARDS'],
-            collection_resources: ['HERO_ARTIFACT_CHESTS', 'TITAN_ARTIFACT_CHESTS', 'TITAN_SUMMONS', 'PET_EGGS', 'ASCENSION_FREE', 'INVENTORY_BOXES'],
-            collection_exchange: ['HERO_SOUL_EXCHANGE', 'TITAN_SOUL_EXCHANGE'],
-            collection_other: []
-        };
-        const sourceIds = new Set(automation.collectionSources.map(([, section]) => section));
-        const available = [...new Set([...navigationSections, ...Object.keys(automation.definitions)])]
-            .filter(section => automation.definitions[section]);
-        const read = key => { try { return JSON.parse(storage.get(key)); } catch { return null; } };
-        const oldScriptOrder = read('scriptOrder:scripts');
-        const ordered = [...new Set([...(Array.isArray(oldScriptOrder) ? oldScriptOrder : []), ...available, 'COLLECT_ALL'])]
-            .filter(section => (available.includes(section) || section === 'COLLECT_ALL') && !sourceIds.has(section));
-        const sourceOrder = automation.orderedCollectionSources().map(([, section]) => section);
-        const oldNavigationOrder = read('scriptOrder:navigation');
+        this.folders = new Set(['scripts', 'navigation']);
         const navAvailable = navigationSections.filter(section => !automation.definitions[section]);
-        const navOrder = [...new Set([...(Array.isArray(oldNavigationOrder) ? oldNavigationOrder : []), ...navAvailable])]
-            .filter(section => navAvailable.includes(section));
         this.navigation = new Map(navAvailable.map(section => [`navigation_${section.toLowerCase()}`, section]));
-        const oldCollectionOrder = read('collectAllOrder');
-        const grouped = Object.entries(categories).map(([id, sections]) => ({ id, children: sourceOrder
-            .filter(section => sections.includes(section) || id === 'collection_other' && !Object.values(categories).some(items => items.includes(section)))
-            .map(section => ({ id: section.toLowerCase() })) }));
-        const collection = { id: 'collect_all', children: Array.isArray(oldCollectionOrder)
-            ? [...sourceOrder.map(section => ({ id: section.toLowerCase() })), ...grouped.map(group => ({ id: group.id, children: [] }))] : grouped };
-        this.defaults = menuSections.map(({id}) => id === 'scripts'
-            ? { id, children: ordered.map(section => section === 'COLLECT_ALL' ? collection : { id: section.toLowerCase() }) }
-            : id === 'navigation' ? { id, children: navOrder.map(section => ({ id: `navigation_${section.toLowerCase()}` })) } : { id });
-        const saved = read('menuTree:v1');
-        if (storage.get('collectionFolderMigration:v1') !== 'done') {
-            const legacy = read('script:COLLECT_ALL') || {};
-            if (typeof legacy.enabled === 'boolean') storage.set('menuFolder:collect_all', String(legacy.enabled));
-            storage.set('collectionFolderMigration:v1', 'done');
-        }
-        if (!Array.isArray(saved)) {
-            const options = read('script:COLLECT_ALL') || { includeRewards: true, includeMail: true, includePowerTournament: true };
-            for (const [option, section] of automation.collectionSources)
-                automation.save(section, { enabled: options[option] === true });
-        }
-        this.nodes = this.reconcile(saved);
-        this.save();
-    }
-
-    reconcile(saved) {
-        const known = new Map(), defaults = new Map(), seen = new Set();
-        const register = (nodes, parent = null) => {
-            for (const node of nodes) { known.set(node.id, node); defaults.set(node.id, parent); register(node.children ?? [], node.id); }
-        };
-        register(this.defaults);
+        let saved;
+        try { saved = JSON.parse(storage.get('scriptTree') || 'null'); } catch { saved = null; }
+        const seen = new Set();
         const read = nodes => (Array.isArray(nodes) ? nodes : []).flatMap(node => {
-            if (!node || (!known.has(node.id) && !/^sequence_[a-z0-9-]+$/.test(node.id)) || seen.has(node.id)) return [];
-            if (this.removedFolders.has(node.id)) return [];
-            seen.add(node.id);
-            const item = { id: node.id };
-            if (/^sequence_[a-z0-9-]+$/.test(node.id)) this.folders.add(node.id);
-            if (this.folders.has(node.id)) item.children = read(node.children);
-            return [item];
+            if (!node || typeof node.id !== 'string' || seen.has(node.id)) return [];
+            if (this.scripts.has(node.id)) { seen.add(node.id); return [{ id: node.id }]; }
+            if (!/^sequence_[a-z0-9-]+$/.test(node.id)) return [];
+            seen.add(node.id); this.folders.add(node.id);
+            return [{ id: node.id, children: read(node.children) }];
         });
-        const result = read(Array.isArray(saved) ? saved : this.defaults);
-        const find = (nodes, id) => { for (const node of nodes) { if (node.id === id) return node; const found = find(node.children ?? [], id); if (found) return found; } };
-        const addMissing = nodes => { for (const node of nodes) {
-            if (!seen.has(node.id) && !this.removedFolders.has(node.id)) {
-                const parent = defaults.get(node.id), destination = parent && find(result, parent);
-                const target = destination?.children ?? (parent && this.removedFolders.has(parent) ? find(result, 'scripts')?.children : null) ?? result;
-                const item = this.folders.has(node.id) ? { id: node.id, children: [] } : { id: node.id };
-                if (node.id === 'startup' && !parent) target.splice(Math.max(0, target.findIndex(value => value.id === 'settings') + 1), 0, item);
-                else target.push(item);
-                seen.add(node.id);
-            }
-            addMissing(node.children ?? []);
-        } };
-        addMissing(this.defaults);
-        return result;
+        const children = read(saved);
+        for (const id of this.scripts.keys()) if (!seen.has(id)) children.push({ id });
+        this.nodes = [
+            { id: 'scripts', children },
+            { id: 'navigation', children: [...this.navigation.keys()].map(id => ({ id })) }
+        ];
     }
 
-    save() { this.storage.set('menuTree:v1', JSON.stringify(this.nodes)); }
+    save() { this.storage.set('scriptTree', JSON.stringify(this.find('scripts').children)); }
     addFolder(parent = 'scripts') {
         const destination = this.find(parent);
         if (!destination || !this.folders.has(parent)) return null;
@@ -1519,8 +1558,6 @@ class InterfaceMenuTree {
             else root.push(child);
         } };
         unpack(folder.children); this.folders.delete(id);
-        if (!/^sequence_/.test(id)) this.removedFolders.add(id);
-        this.storage.set('removedMenuFolders:v1', JSON.stringify([...this.removedFolders]));
         this.save(); return true;
     }
     find(id, nodes = this.nodes) {
@@ -1569,56 +1606,6 @@ class InterfaceMenuTree {
 class InterfaceScriptReferences {
     constructor(automation, storage) {
         this.automation = automation; this.storage = storage;
-        for (const kind of ['startup', 'autopilot']) {
-            let raw; try { raw = JSON.parse(storage.get(`scriptReferences:${kind}:v1`) || '[]'); } catch { raw = []; }
-            if (Array.isArray(raw) && raw.some(item => item?.section === 'COLLECT_ALL')) {
-                storage.set(`scriptReferences:${kind}:beforeCollectionMigration:v1`, JSON.stringify(raw));
-                let options; try { options = JSON.parse(storage.get('autopilotSettings') || '{}'); } catch { options = {}; }
-                options.intervals ??= {};
-                const explicit = new Set(raw.filter(item => item?.section && item.section !== 'COLLECT_ALL').map(item => item.section));
-                const migrated = [];
-                for (const entry of raw) {
-                    if (entry?.section !== 'COLLECT_ALL') { migrated.push(entry); continue; }
-                    migrated.push({ id: entry.id, folder: true, sourceId: 'collect_all', nameKey: 'NAV_COLLECT_ALL', ...(entry.parent ? { parent: entry.parent } : {}) });
-                    const collection = Array.isArray(entry.settings?._collection) ? entry.settings._collection.filter(item => entry.settings[item.option] === true)
-                        : (automation.menuTree?.sequence('collect_all', { ignoreRootEnabled: true }) || []).map(section => ({ section, settings: automation.settings(section) }));
-                    for (const item of collection) {
-                        if (!automation.definitions[item.section] || explicit.has(item.section)) continue;
-                        explicit.add(item.section);
-                        const { enabled, ...settings } = item.settings || automation.settings(item.section);
-                        const id = crypto.randomUUID();
-                        migrated.push({ id, section: item.section, settings, parent: entry.id });
-                        if (kind === 'autopilot' && options.intervals[entry.id] != null) options.intervals[id] = options.intervals[entry.id];
-                    }
-                }
-                storage.set(`scriptReferences:${kind}:v1`, JSON.stringify(migrated));
-                if (kind === 'autopilot') storage.set('autopilotSettings', JSON.stringify(options));
-            }
-            const items = this.list(kind), seen = new Set();
-            const unique = items.filter(item => item.folder || (!seen.has(item.section) && seen.add(item.section)));
-            if (unique.length !== items.length) {
-                if (storage.get(`scriptReferences:${kind}:duplicates:v1`) === null)
-                    storage.set(`scriptReferences:${kind}:duplicates:v1`, JSON.stringify(items));
-                this.save(kind, unique);
-            }
-        }
-        let progress; try { progress = JSON.parse(storage.get('autopilotProgress') || '{}'); } catch { progress = {}; }
-        if (Array.isArray(progress.pending?.sections) && progress.pending.sections.some(item => item === 'COLLECT_ALL' || item?.section === 'COLLECT_ALL')) {
-            storage.set('autopilotProgress:beforeCollectionMigration:v1', JSON.stringify(progress));
-            const kind = progress.pending.mode === 'startup' ? 'startup' : 'autopilot';
-            const entries = this.entries(kind);
-            progress.pending.sections = progress.pending.sections.flatMap(item => {
-                if (item !== 'COLLECT_ALL' && item?.section !== 'COLLECT_ALL') return [item];
-                if (typeof item === 'object') {
-                    const descendants = new Set([item.id]); let changed;
-                    const all = this.list(kind);
-                    do { changed = false; for (const value of all) if (descendants.has(value.parent) && !descendants.has(value.id)) { descendants.add(value.id); changed = true; } } while (changed);
-                    return entries.filter(value => descendants.has(value.id));
-                }
-                return this.automation.menuTree?.sequence('collect_all', { ignoreRootEnabled: true }) || [];
-            });
-            storage.set('autopilotProgress', JSON.stringify(progress));
-        }
     }
     list(kind) {
         try {

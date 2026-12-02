@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="result">RUNNING</pre>
+<script src="../titan-team-engine.js"></script>
+<script>
+(async () => {
+    try {
+        const titans = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, power: 100 - i }));
+        const library = { titan: Object.fromEntries(titans.map(titan => [titan.id, { element: 'fire' }])) };
+        const spirits = { spirits: { fire: { star: 1, level: 10, elementalSkill: { 4505: 1 }, primalSkill: { 4515: 5 } } } };
+        const engine = new InterfaceTitanTeamEngine(spirits, titans, library);
+        const calls = [], opponent = { team: { 99: { id: 99 } }, seed: -123 };
+        const api = { call: async (method, args) => {
+            calls.push({ method, args });
+            return { battle: { attackers: Object.fromEntries(args.team.units.map(id => [id, { id }])) } };
+        } };
+        const calculator = { calculate: async (battle, config) => {
+            if (battle.seed !== -123 || battle.defenders[0][99].id !== 99 || config !== 'get_titanClanPvp') throw new Error('Opponent data');
+            const win = !!battle.attackers[6];
+            return { result: { win, stars: win ? 2 : 0 }, progress: [] };
+        } };
+        const result = await engine.getAttackers(opponent, { api, calculator, token: { stopped: false }, maxTeams: 2 });
+        if (!result.win || !result.titans.includes(6) || result.tested !== 2 || calls.length !== 2) throw new Error('Candidate selection or limit');
+        if (calls[0].method !== 'demoBattles_startBattle' || calls[0].args.firstSpiritElement !== 'fire' || calls[0].args.firstSpiritSkills.primal !== 4515) throw new Error('Training parameters');
+        const stopped = await engine.getAttackers(opponent, { api, calculator, token: { stopped: true } });
+        if (stopped !== null || calls.length !== 2) throw new Error('Stop before request');
+        document.querySelector('#result').textContent = 'PASS attack selection';
+    } catch (error) { document.querySelector('#result').textContent = `FAIL ${error.stack}`; }
+})();
+</script>

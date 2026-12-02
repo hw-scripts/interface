@@ -235,6 +235,46 @@
 
     theGame.lib = null;
 
+    // Read-only inspection of titan metadata in the loaded game library.
+    Object.defineProperty(window, 'interfaceTitanData', {
+        configurable: true,
+        value: () => ({
+            ready: theGame.lib != null,
+            tables: Object.fromEntries(Object.entries(theGame.lib ?? {})
+                .filter(([name]) => /titan|spirit|element/i.test(name)))
+        })
+    });
+
+    // Read-only inspection of the game's battle seed implementation.
+    Object.defineProperty(window, 'interfaceBattleSeedData', {
+        configurable: true,
+        value: () => {
+            const registry = theGame.registry;
+            if (!registry) return { ready: false, classes: {} };
+            const classes = {};
+            const pattern = /ultReseed|battleSeed_next|reseedIndex|historyHash|issueProof/i;
+            const battleThread = registry['game.battle.controller.thread.BattleThread'];
+            for (const [name, value] of Object.entries(registry)) {
+                if (typeof value !== 'function') continue;
+                const methods = {};
+                const detailed = /^(battle\.reseed\.|game\.battle\.controller\.reseed\.|game\.battle\.controller\.instant\.BattleInstantPlay$|game\.battle\.controller\.thread\.(BattlePresets|BattleThread)$|game\.battle\.controller\.BattleController$)/.test(name) ||
+                    typeof battleThread === 'function' && value !== battleThread && value.prototype instanceof battleThread;
+                if (detailed) methods.constructor = Function.prototype.toString.call(value);
+                for (const target of [value, value.prototype]) {
+                    if (!target) continue;
+                    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(target))) {
+                        if (typeof descriptor.value !== 'function') continue;
+                        const source = Function.prototype.toString.call(descriptor.value);
+                        if (detailed || pattern.test(source)) methods[key] = source;
+                    }
+                }
+                if (Object.keys(methods).length || /reseed|battleSeed|battle.*history/i.test(name))
+                    classes[name] = { properties: value.prototype?.__properties__ ?? null, methods };
+            }
+            return { ready: true, classes };
+        }
+    });
+
     // Read-only diagnostics for the already loaded Outland rules; no game requests or battles.
     Object.defineProperty(window, 'interfaceOutlandData', {
         configurable: true,
@@ -600,6 +640,23 @@
     //#endregion
     const ajax = new AJAX();
     const gameApi = new InterfaceGameApi(ajax.original);
+    // Read-only inventory metadata for identifying selectable loot boxes.
+    Object.defineProperty(window, 'interfaceInventoryData', {
+        configurable: true,
+        value: async () => {
+            const definitions = theGame.lib?.inventoryItem?.consumable;
+            if (!definitions || !gameApi.headers) throw new Error('Game data is not ready; wait for the game to load.');
+            const inventory = await gameApi.call('inventoryGet');
+            return {
+                consumables: Object.fromEntries(Object.entries(inventory?.consumable ?? {})
+                    .filter(([, amount]) => Number.isSafeInteger(Number(amount)) && Number(amount) > 0)
+                    .map(([id, amount]) => [id, { amount: Number(amount), definition: definitions[id] ?? null }])),
+                libraryKeys: Object.keys(theGame.lib),
+                lootBoxTables: Object.fromEntries(Object.entries(theGame.lib)
+                    .filter(([name]) => /loot.?box/i.test(name)))
+            };
+        }
+    });
     // Explicit read-only export for inspecting current pet eligibility rules.
     Object.defineProperty(window, 'interfacePetData', {
         configurable: true,
@@ -1115,6 +1172,12 @@
     valkyriesBlessing = userStorage.get('valkyriesBlessing') === 'true';
 
     //#region Language
+    const availableLanguages = [
+        { code: 'uk', name: 'Українська' },
+        { code: 'en', name: 'English' },
+        { code: 'ru', name: 'Русский' },
+        { code: '__reload', nameKey: 'NAV_RESTART' }
+    ];
     class Language {
         constructor(language) {
             this.language = language;
@@ -1177,8 +1240,30 @@
             return fragment;
         }
 
-        renderOverrides(root) {
-            this.renderTagMethods(root, 'Override');
+        renderOverrides(root, evaluate = this.evaluate) {
+            for (const element of [...root.children]) {
+                const expression = element.getAttribute('foreach');
+                if (expression === null) {
+                    this.renderOverrides(element, evaluate);
+                    continue;
+                }
+                const source = document.createElement('template');
+                source.content.append(document.createTextNode(element.innerHTML));
+                element.replaceChildren(source);
+                element.refresh = () => {
+                    for (const child of [...element.childNodes]) if (child !== source) child.remove();
+                    evaluate(`for (const ${expression}) { callback((code, callback) => eval(code)); }`, localEvaluate => {
+                        const template = document.createElement('template');
+                        template.innerHTML = source.content.textContent;
+                        const fragment = template.content;
+                        this.renderOverrides(fragment, localEvaluate);
+                        this.renderExpressions(fragment, localEvaluate);
+                        this.renderFinalisations(fragment);
+                        element.append(fragment);
+                    });
+                };
+                element.refresh();
+            }
         }
 
         renderFinalisations(root) {
@@ -1214,41 +1299,6 @@
                 if (typeof method === 'function')
                     method.call(this, element);
             }
-        }
-
-        optionsOverride(options) {
-            const forExpr = options.getAttribute('for');
-
-            if (!forExpr)
-                return;
-
-            const attributes = [...options.attributes]
-                .filter(attribute => attribute.name !== 'for');
-
-            const content = options.innerHTML;
-
-            this.evaluate(`
-			for (const ${forExpr}) {
-				callback(code => eval(code));
-			}
-		`, localEvaluate => {
-                const option = document.createElement('option');
-
-                for (const attribute of attributes)
-                    option.setAttribute(
-                        attribute.name,
-                        attribute.value
-                    );
-
-                option.innerHTML = content;
-
-                this.renderAttributes(option, localEvaluate);
-                this.renderExpressions(option, localEvaluate);
-
-                options.before(option);
-            });
-
-            options.remove();
         }
 
         selectFinalisation(select) {
@@ -1566,16 +1616,26 @@
     #interfaceModal button svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     #interfaceModal .interface-modal-body { overflow: auto; max-height: calc(80vh - 64px); padding: 12px; font-size: 16px; }
     #interfaceModal .interface-modal-body > [hidden] { display: none; }
-    #interfaceModal .interface-hero-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
-    #interfaceModal [name="hero-xp"] .interface-hero-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); padding: 10px; background: #172235; border: 1px solid #34455f; border-radius: 10px; }
+    #interfaceModal .interface-palette-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--interface-palette-size, 96px)); gap: 8px; padding: 10px; background: #172235; border: 1px solid #34455f; border-radius: 10px; }
     #interfaceModal .interface-xp-reserve { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
     #interfaceModal .interface-xp-reserve input { width: 76px; font: inherit; }
-    #interfaceModal .interface-hero-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: grab; }
-    #interfaceModal .interface-palette-hero { position: relative; min-width: 0; aspect-ratio: 1; overflow: hidden; background: #202d42; border: 1px solid #455873; border-radius: 8px; }
-    #interfaceModal .interface-palette-hero span, #interfaceModal .interface-palette-hero input { box-sizing: border-box; min-height: 24px; font: 600 15px "Noto Sans", sans-serif; background: #111c2ded; color: #f1e9ce; border: 1px solid #7284a0; border-radius: 5px; text-align: center; }
-    #interfaceModal .interface-palette-hero span { min-width: 28px; padding: 2px 5px; }
-    #interfaceModal .interface-palette-hero input[type="number"] { width: 48px; padding: 2px; }
-    #interfaceModal .interface-palette-hero input:focus { outline: 2px solid #e4b85c; outline-offset: -2px; }
+    #interfaceModal .interface-palette-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: grab; }
+    #interfaceModal .interface-palette-item { position: relative; box-sizing: border-box; width: var(--interface-palette-size, 96px); height: var(--interface-palette-size, 96px); overflow: hidden; background: #202d42; border: 1px solid #455873; border-radius: 8px; }
+    #interfaceModal .interface-palette-overlay { opacity: 0; pointer-events: none; }
+    #interfaceModal .interface-palette-item span, #interfaceModal .interface-palette-item input { box-sizing: border-box; min-height: 20px; font: 600 12px "Noto Sans", sans-serif; background: transparent; color: #fff; border: 1px solid transparent; border-radius: 5px; text-align: center; text-shadow: 0 1px 3px #000, 0 0 3px #000; }
+    #interfaceModal .interface-palette-item span { min-width: 24px; padding: 1px 3px; }
+    #interfaceModal .interface-palette-item input[type="number"] { width: 48px; padding: 2px; }
+    #interfaceModal .interface-palette-item input:focus { outline: 2px solid #e4b85c; outline-offset: -2px; }
+    #interfaceModal .interface-palette-overlay-entry { display: contents; }
+    #interfaceModal .interface-palette-overlay-entry[data-kind="skill"] { display: flex; align-items: center; height: 20px; border: 1px solid transparent; border-radius: 5px; }
+    #interfaceModal .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; min-width: 58px; padding: 0 3px; border: 0; background: transparent; text-align: right; }
+    #interfaceModal .interface-palette-overlay-entry[data-kind="skill"] input { margin: 0 3px; }
+    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay { opacity: 1; pointer-events: auto; }
+    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay span,
+    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay input[type="number"] { min-height: 24px; font-size: 15px; background: #111c2ded; border-color: #7284a0; }
+    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] { height: 23px; background: #111c2ded; border-color: #7284a0; }
+    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; background: transparent; border: 0; }
+    #interfaceModal .interface-palette-loop { display: contents; }
     #interfacePanel { flex: 1; min-height: 0; }
     #interfacePanelForm { display: flex; flex-direction: column; height: 100%; }
     #interfacePanel .interface-panel-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #d9bd7b; }
@@ -1651,10 +1711,8 @@
                 {{ manifest.name }}
                 <span class="interface-menu-version">{{ manifest.version }}</span>
             </a>
-            <select id="interfaceLanguage" class="interface-language" aria-label="{{ I18N('MENU_LANGUAGE') }}">
-                <option value="uk">Українська</option>
-                <option value="en">English</option>
-                <option value="ru">Русский</option>
+            <select id="interfaceLanguage" class="interface-language" aria-label="{{ I18N('MENU_LANGUAGE') }}" forEach="languageOption of availableLanguages">
+                <option value="{{ languageOption.code }}">{{ languageOption.nameKey ? I18N(languageOption.nameKey) : languageOption.name }}</option>
             </select>
             <button type="button" class="interface-menu-close" data-interface-close aria-label="{{ I18N('MENU_CLOSE') }}">&times;</button>
         </div>
@@ -1682,8 +1740,9 @@
     </form>
     <div class="interface-modal-body">
         <div name="hero-upgrade" hidden>{{ I18N('SCRIPT_UPGRADE_NEEDS_QUEUE') }}</div>
-        <div name="hero-skills" class="interface-hero-grid" hidden></div>
-        <div name="hero-xp" hidden><label class="interface-xp-reserve"><input type="number" min="0" step="1"><span>{{ I18N('SCRIPT_OPTION_RESERVEPOTIONS') }}</span></label><div class="interface-hero-grid"></div></div>
+        <div name="hero-skills" class="interface-palette-grid" hidden></div>
+        <div name="hero-titan-gift" class="interface-palette-grid" hidden></div>
+        <div name="hero-xp" hidden><label class="interface-xp-reserve"><input type="number" min="0" step="1"><span>{{ I18N('SCRIPT_OPTION_RESERVEPOTIONS') }}</span></label><div class="interface-palette-grid"></div></div>
         <div name="rebooting" hidden><p>{{ I18N('REBOOT_CONFIRM_MESSAGE') }}</p><span data-reboot-countdown></span></div>
     </div>
 </dialog>
@@ -1819,7 +1878,7 @@
     const languageSelector = document.getElementById('interfaceLanguage');
     languageSelector.value = i18n.language;
     languageSelector.addEventListener('change', () => {
-        userStorage.set('language', languageSelector.value);
+        if (languageSelector.value !== '__reload') userStorage.set('language', languageSelector.value);
         location.reload();
     });
     class CompactExecutionLog {
@@ -2129,6 +2188,74 @@
         const known = new Set(palette);
         return [...palette.filter(id => interfaceHeroes[id]), ...Object.values(interfaceHeroes).filter(hero => !known.has(hero.id)).map(hero => hero.id)];
     };
+    automation.heroTitanGiftOrder = () => {
+        if (!paletteData.has('hero')) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        const palette = new InterfaceUnitPalette(interfaceHeroes, 'heroTitanGift:order');
+        const known = new Set(palette);
+        return [...palette.filter(id => interfaceHeroes[id]), ...Object.values(interfaceHeroes).filter(hero => !known.has(hero.id)).map(hero => hero.id)];
+    };
+    const paletteTemplate = `<div class="interface-palette-loop" forEach="card of cards"><div class="interface-palette-item" draggable="true" data-unit-id="{{ card.id }}">
+        <img src="{{ card.image }}" alt="{{ card.name }}" title="{{ card.name }}">
+        <div class="interface-palette-loop" forEach="group of card.groups"><div class="interface-palette-overlay" style="{{ group.style }}">
+            <div class="interface-palette-loop" forEach="entry of group.entries"><div class="interface-palette-overlay-entry" data-kind="{{ entry.kind }}" data-key="{{ entry.key }}">
+                <span data-property>{{ entry.value }}</span><input data-control type="{{ entry.type }}">
+            </div></div>
+        </div></div>
+    </div></div>`;
+    const renderHeroPalette = (grid, palette, include, extraGroups = () => []) => {
+        const controlsKey = `${palette.savekey}:controls`;
+        const readControls = () => {
+            try { const value = JSON.parse(userStorage.get(controlsKey) || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
+            catch { return {}; }
+        };
+        let dragged = null;
+        const render = () => {
+            const controls = readControls();
+            const cards = palette.flatMap(id => {
+                const hero = interfaceHeroes[id];
+                if (!hero || !include(hero)) return [];
+                const groups = Object.entries(palette.overlays).filter(([, entries]) => entries.length).map(([position, entries]) => ({
+                    style: Object.entries({ position: 'absolute', display: 'flex', ...InterfaceUnitPalette.overlayPositions[position] })
+                        .map(([key, value]) => `${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}:${value}`).join(';'),
+                    entries: entries.map(entry => ({ ...entry, value: hero.properties[entry.key] ?? '', type: entry.kind === 'toggle' ? 'checkbox' : 'number' }))
+                }));
+                groups.push(...extraGroups(hero));
+                return [{ id, name: String(hero.properties.name ?? id), image: paletteImages.get(`hero:${id}`) || '', groups }];
+            });
+            grid.replaceChildren();
+            grid.appendTemplate(paletteTemplate, (code, callback) => eval(code));
+            for (const item of grid.querySelectorAll('.interface-palette-item')) {
+                const id = Number(item.dataset.unitId);
+                for (const entry of item.querySelectorAll('.interface-palette-overlay-entry')) {
+                    const { kind, key } = entry.dataset, label = entry.querySelector('[data-property]'), input = entry.querySelector('[data-control]');
+                    if (key === 'gift') input.title = I18N('NAV_HERO_TITAN_GIFT');
+                    label.hidden = kind !== 'property' && kind !== 'skill'; input.hidden = kind === 'property';
+                    if (kind === 'property') continue;
+                    if (kind === 'limit') { input.min = '0'; input.step = '1'; input.value = controls[id]?.[key] ?? 0; }
+                    else input.checked = kind === 'skill' ? controls[id]?.[key] !== false : controls[id]?.[key] === true;
+                    input.addEventListener('pointerdown', event => event.stopPropagation());
+                    input.addEventListener('dragstart', event => event.stopPropagation());
+                    input.addEventListener('change', () => {
+                        if (kind === 'limit' && (!Number.isSafeInteger(Number(input.value)) || Number(input.value) < 0)) return;
+                        const current = readControls();
+                        (current[id] ??= {})[key] = kind === 'limit' ? Number(input.value) : input.checked;
+                        userStorage.set(controlsKey, JSON.stringify(current));
+                    });
+                }
+                item.addEventListener('dragstart', event => { if (event.target.closest('input')) { event.preventDefault(); return; } dragged = id; event.dataTransfer.setData('text/plain', String(id)); });
+                item.addEventListener('dragover', event => { if (dragged !== null) event.preventDefault(); });
+                item.addEventListener('drop', event => {
+                    event.preventDefault(); const from = palette.indexOf(dragged);
+                    if (from < 0 || dragged === id) return;
+                    palette.splice(from, 1); palette.splice(palette.indexOf(id), 0, dragged);
+                    userStorage.set(palette.savekey, JSON.stringify([...palette]));
+                    dragged = null; render();
+                });
+                item.addEventListener('dragend', () => { dragged = null; });
+            }
+        };
+        render();
+    };
     let restartDraft = null, restartReference = null, restartReturnKind = null;
     const showScriptSettings = (section, reference = null, kind = null) => {
         if (section === 'HERO_XP') {
@@ -2138,7 +2265,7 @@
             const known = new Set(palette);
             for (const hero of Object.values(interfaceHeroes)) if (!known.has(hero.id)) palette.push(hero.id);
             const content = interfaceModal.querySelector('[name="hero-xp"]');
-            const grid = content.querySelector('.interface-hero-grid');
+            const grid = content.querySelector('.interface-palette-grid');
             const reserve = content.querySelector('.interface-xp-reserve input');
             reserve.value = reference?.settings?.reservePotions ?? automation.settings('HERO_XP').reservePotions;
             reserve.onchange = () => {
@@ -2147,36 +2274,11 @@
                 if (reference) references.update(kind, reference.id, { reservePotions: value });
                 else automation.save('HERO_XP', { reservePotions: value });
             };
-            let dragged = null;
-            const render = () => {
-                grid.replaceChildren();
+            renderHeroPalette(grid, palette, hero => {
                 const teamLevel = Number(memoryStorage.memoryStorage.user.info?.level);
-                for (const id of palette) {
-                    const hero = interfaceHeroes[id];
-                    if (!hero) continue;
-                    const level = Number(hero.properties.level);
-                    if (Number.isFinite(level) && Number.isFinite(teamLevel) && teamLevel > 0 && level >= teamLevel) continue;
-                    const item = document.createElement('div');
-                    item.className = 'interface-palette-hero'; item.draggable = true;
-                    const image = document.createElement('img');
-                    image.src = paletteImages.get(`hero:${id}`) || '';
-                    image.alt = String(hero.properties.name ?? id);
-                    item.append(image, palette.renderOverlays(hero));
-                    item.addEventListener('dragstart', event => { if (event.target.closest('input')) { event.preventDefault(); return; } dragged = id; event.dataTransfer.setData('text/plain', String(id)); });
-                    item.addEventListener('dragover', event => { if (dragged !== null) event.preventDefault(); });
-                    item.addEventListener('drop', event => {
-                        event.preventDefault();
-                        const from = palette.indexOf(dragged);
-                        if (from < 0 || dragged === id) return;
-                        palette.splice(from, 1); palette.splice(palette.indexOf(id), 0, dragged);
-                        userStorage.set('heroXp:order', JSON.stringify([...palette]));
-                        dragged = null; render();
-                    });
-                    item.addEventListener('dragend', () => { dragged = null; });
-                    grid.append(item);
-                }
-            };
-            render();
+                const level = Number(hero.properties.level);
+                return !(Number.isFinite(level) && Number.isFinite(teamLevel) && teamLevel > 0 && level >= teamLevel);
+            });
             void openModal(I18N('NAV_HERO_XP'), 'hero-xp');
             return;
         }
@@ -2189,38 +2291,42 @@
         }
         if (section === 'HERO_SKILLS') {
             if (!paletteData.has('hero')) { currentLog.write(I18N('SCRIPT_LIBRARY_NOT_READY')); return; }
-            const order = automation.heroSkillOrder();
+            const palette = heroSkillsPalette();
+            const known = new Set(palette);
+            for (const hero of Object.values(interfaceHeroes)) if (!known.has(hero.id)) palette.push(hero.id);
             const grid = interfaceModal.querySelector('[name="hero-skills"]');
-            const render = () => {
-                grid.replaceChildren();
-                for (const id of order) {
-                    const hero = interfaceHeroes[id], img = document.createElement('img');
-                    const properties = hero.properties;
-                    if (properties.skills && Number.isFinite(Number(properties.level)) &&
-                        !Object.entries(properties.skills).some(([skillId, level]) => {
-                            const tier = Number(theGame.lib?.skill?.[skillId]?.tier);
-                            return Number.isInteger(tier) && tier >= 1 && tier <= 4 &&
-                                Number(properties.color) >= [1, 2, 4, 7][tier - 1] && Number(level) < Number(properties.level);
-                        })) continue;
-                    img.src = paletteImages.get(`hero:${id}`) || '';
-                    img.alt = String(hero.properties.name ?? id);
-                    img.title = img.alt;
-                    img.draggable = true;
-                    img.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', String(id)));
-                    img.addEventListener('dragover', event => event.preventDefault());
-                    img.addEventListener('drop', event => {
-                        event.preventDefault();
-                        const from = order.indexOf(Number(event.dataTransfer.getData('text/plain'))), to = order.indexOf(id);
-                        if (from < 0 || from === to) return;
-                        order.splice(from, 1); order.splice(order.indexOf(id), 0, Number(event.dataTransfer.getData('text/plain')));
-                        userStorage.set('heroSkills:order', JSON.stringify(order));
-                        render();
+            renderHeroPalette(grid, palette, hero => {
+                const properties = hero.properties;
+                return !properties.skills || !Number.isFinite(Number(properties.level)) ||
+                    Object.entries(properties.skills).some(([skillId, level]) => {
+                        const tier = Number(theGame.lib?.skill?.[skillId]?.tier);
+                        return Number.isInteger(tier) && tier >= 1 && tier <= 4 &&
+                            Number(properties.color) >= [1, 2, 4, 7][tier - 1] && Number(level) < Math.max(0, Number(properties.level) - [0, 0, 20, 40][tier - 1]);
                     });
-                    grid.append(img);
-                }
-            };
-            render();
+            }, hero => [{
+                style: 'position:absolute;display:flex;top:0;right:0;flex-direction:column',
+                entries: Object.entries(hero.properties.skills ?? {})
+                    .map(([id, level]) => ({ id, level, tier: Number(theGame.lib?.skill?.[id]?.tier) }))
+                    .filter(skill => Number.isInteger(skill.tier) && skill.tier >= 1 && skill.tier <= 4)
+                    .sort((a, b) => a.tier - b.tier)
+                    .map(skill => ({ kind: 'skill', key: `skill:${skill.id}`,
+                        value: Number(skill.level) < Math.max(0, Number(hero.properties.level) - [0, 0, 20, 40][skill.tier - 1]) ? `${Math.max(0, Number(hero.properties.level) - [0, 0, 20, 40][skill.tier - 1])}/${skill.level}` : skill.level,
+                        type: 'checkbox' }))
+            }]);
             void openModal(I18N('NAV_HERO_SKILLS'), 'hero-skills');
+            return;
+        }
+        if (section === 'HERO_TITAN_GIFT') {
+            if (!paletteData.has('hero')) { currentLog.write(I18N('SCRIPT_LIBRARY_NOT_READY')); return; }
+            const palette = new InterfaceUnitPalette(interfaceHeroes, 'heroTitanGift:order');
+            const known = new Set(palette);
+            for (const hero of Object.values(interfaceHeroes)) if (!known.has(hero.id)) palette.push(hero.id);
+            const grid = interfaceModal.querySelector('[name="hero-titan-gift"]');
+            renderHeroPalette(grid, palette, hero => Number(hero.properties.titanGiftLevel) < 30, hero => [{
+                style: 'position:absolute;display:flex;top:0;right:0;flex-direction:column',
+                entries: [{ kind: 'skill', key: 'gift', value: `${Number(hero.properties.titanGiftLevel)}/30`, type: 'checkbox' }]
+            }]);
+            void openModal(I18N('NAV_HERO_TITAN_GIFT'), 'hero-titan-gift');
             return;
         }
         openPanel(`${I18N(`NAV_${section}`)} — ${I18N('SCRIPT_CONFIGURE')}`, true);
@@ -2230,7 +2336,41 @@
             inputs[name] = settingInput(I18N(section === 'CLAN_DUNGEON' && name === 'avoidDeaths' ? 'SETTING_DUNGEON_AVOID_DEATHS' : section === 'RESTART' && name === 'rebootCountdown' ? 'REBOOT_COUNTDOWN' : section === 'BOSS' && name === 'battles' ? 'SCRIPT_OPTION_OUTLANDBATTLES'
                 : section === 'HERO_SKILLS' && name === 'reserveGold' ? 'SCRIPT_OPTION_SKILLSRESERVEGOLD' : `SCRIPT_OPTION_${name.toUpperCase()}`),
                 typeof initial === 'number' ? 'number' : typeof initial === 'string' ? 'text' : 'checkbox', typeof initial === 'boolean' ? settings[name] === true : settings[name], section === 'RESTART' || section === 'HERO_UPGRADE' || section === 'HERO_SKILLS' || section === 'ITEM_EXCHANGE' || section === 'ENERGY_BOXES' || section === 'TITAN_ARENA' || section === 'ADVENTURE' || section === 'ADVENTURE_SOLO' || name === 'limit' ? 0 : 1);
-        if (!Object.keys(inputs).length) { const note = document.createElement('p'); note.textContent = I18N('SCRIPT_NO_SETTINGS'); panelBody.append(note); }
+        const choiceInputs = [];
+        let choicesReady = section !== 'INVENTORY_BOXES';
+        if (section === 'INVENTORY_BOXES') {
+            const container = document.createElement('div');
+            const heading = document.createElement('h3');
+            heading.textContent = I18N('SCRIPT_INVENTORY_CHOICE_TITLE');
+            const note = document.createElement('p');
+            note.textContent = I18N('SCRIPT_INVENTORY_CHOICE_HINT');
+            container.append(heading, note);
+            panelBody.append(container);
+            const stored = settings.choiceRatios ?? {};
+            try {
+                const boxes = InterfaceAutomation.inventoryBoxes(theGame.lib).filter(box => box.choice && box.choices);
+                for (const box of boxes) {
+                    const row = document.createElement('label'); row.style.display = 'block';
+                    const key = box.definition.nameLocaleId;
+                    const translated = key && typeof theGame.classes.Translate?.translate === 'function' ? theGame.classes.Translate.translate(key) : null;
+                    const title = translated && translated !== key ? translated : box.definition.label || box.id;
+                    const input = document.createElement('input'); input.type = 'text'; input.value = stored[box.id] ?? '';
+                    input.placeholder = '1/1'; input.style.width = '9em';
+                    row.append(document.createTextNode(`${title} (${box.choices.length}): `), input);
+                    const descriptions = box.choices.map(reward => Object.entries(reward).flatMap(([type, value]) =>
+                        value && typeof value === 'object' ? Object.entries(value).map(([id, quantity]) => {
+                            const item = theGame.lib?.inventoryItem?.[type]?.[id] ?? theGame.lib?.[type]?.[id];
+                            return `${item?.label ?? `${type} ${id}`}: ${quantity}`;
+                        }) : [`${type}: ${value}`]).join(', '));
+                    const details = document.createElement('small'); details.style.display = 'block';
+                    details.textContent = descriptions.join(' / '); row.append(details);
+                    choiceInputs.push({ box, input }); container.append(row);
+                }
+                if (!boxes.length) { const empty = document.createElement('p'); empty.textContent = I18N('SCRIPT_INVENTORY_CHOICE_EMPTY'); container.append(empty); }
+                choicesReady = true;
+            } catch (error) { note.textContent = `${I18N('SCRIPT_FAILED')}: ${scriptText(error.message)}`; }
+        }
+        if (section !== 'INVENTORY_BOXES' && !Object.keys(inputs).length) { const note = document.createElement('p'); note.textContent = I18N('SCRIPT_NO_SETTINGS'); panelBody.append(note); }
         if (section === 'HERO_UPGRADE') {
             const note = document.createElement('p');
             note.textContent = I18N('SCRIPT_UPGRADE_STAGE');
@@ -2241,6 +2381,15 @@
                 !Number.isSafeInteger(Number(input.value)) || Number(input.value) < 0)) return;
             const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) =>
                 [name, input.type === 'number' ? Number(input.value) : input.type === 'checkbox' ? input.checked : input.value]));
+            if (section === 'INVENTORY_BOXES') {
+                if (!choicesReady) return;
+                values.choiceRatios = {};
+                for (const { box, input } of choiceInputs) {
+                    try { InterfaceAutomation.allocateInventoryChoices(0, input.value, box.choices.length); }
+                    catch { input.setCustomValidity(I18N('SCRIPT_INVENTORY_CHOICE_INVALID')); input.reportValidity(); input.setCustomValidity(''); return; }
+                    if (input.value.trim()) values.choiceRatios[box.id] = input.value;
+                }
+            }
             if (section === 'HERO_SKILLS') {
                 const id = reference ? `hero-skills:${kind}:${reference.id}` : 'hero-skills:manual';
                 const minutes = Number(values.repeatMinutes);
@@ -2300,44 +2449,6 @@
     const menuTree = automation.menuTree = new InterfaceMenuTree(automation, userStorage, menuSections, gameNavigationSections);
     const references = new InterfaceScriptReferences(automation, userStorage);
     automation.isRestartCritical = section => references.entries('restart').some(entry => entry.section === section);
-    if (userStorage.get('scriptReferences:autopilot:v1') === null) {
-        let oldOptions; try { oldOptions = JSON.parse(userStorage.get('autopilotSettings') || '{}'); } catch { oldOptions = {}; }
-        let oldProgress; try { oldProgress = JSON.parse(userStorage.get('autopilotProgress') || '{}'); } catch { oldProgress = {}; }
-        oldProgress.completed ??= {};
-        oldOptions.intervals ??= {};
-        for (const section of menuTree.sequence('scripts', { atomicCollect: true })) {
-            const entry = references.add('autopilot', section);
-            if (!entry) continue;
-            if (oldOptions.intervals[section] != null) oldOptions.intervals[entry.id] = oldOptions.intervals[section];
-            const checkpoint = oldProgress.completed[section];
-            if (section !== 'COLLECT_ALL' && checkpoint?.settings === JSON.stringify(entry.settings))
-                oldProgress.completed[entry.id] = { ...checkpoint, settings: JSON.stringify({ section, settings: entry.settings }) };
-        }
-        userStorage.set('autopilotSettings', JSON.stringify(oldOptions));
-        userStorage.set('autopilotProgress', JSON.stringify(oldProgress));
-        if (userStorage.get('scriptReferences:autopilot:v1') === null) references.save('autopilot', []);
-    }
-    const applyMenuOrder = () => {
-        for (const node of menuTree.nodes) {
-            const button = mainMenu.querySelector(`[data-interface-dialog="${node.id}"]`);
-            if (button) { button.dataset.nodeId = node.id; mainMenu.append(button.closest('.interface-menu-row')); }
-        }
-    };
-    applyMenuOrder();
-    let draggedMenu = null;
-    for (const button of mainMenu.querySelectorAll('[data-interface-dialog]')) {
-        button.draggable = true;
-        button.addEventListener('dragstart', event => { draggedMenu = button.dataset.nodeId; event.dataTransfer.setData('text/plain', draggedMenu); });
-        button.addEventListener('dragend', () => { draggedMenu = null; });
-        button.addEventListener('dragover', event => { if (draggedMenu) event.preventDefault(); });
-        button.addEventListener('drop', event => {
-            if (!draggedMenu) return;
-            event.preventDefault();
-            const bounds = button.getBoundingClientRect();
-            menuTree.move(draggedMenu, button.dataset.nodeId, event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after');
-            draggedMenu = null; applyMenuOrder();
-        });
-    }
     pilot = new InterfaceAutopilot(automation, userStorage, {
         execute: entry => typeof entry === 'object' ? runScript(entry.section, null, null, true, entry.settings) : runScript(entry, null, null, true),
         sections: () => references.scheduled('autopilot'),
@@ -2405,9 +2516,7 @@
         button.title = label; button.setAttribute('aria-label', label); button.addEventListener('click', action); return button;
     };
     const manualFolderLabel = folderId => {
-        const groups = { collection_main: 'MAIN', collection_events: 'EVENTS', collection_resources: 'RESOURCES', collection_exchange: 'EXCHANGE', collection_other: 'OTHER' };
-        const fallback = folderId === 'collect_all' ? I18N('NAV_COLLECT_ALL') : folderId.startsWith('sequence_') ? I18N('SCRIPT_SEQUENCE_NAME') : I18N(`SCRIPT_COLLECT_GROUP_${groups[folderId] ?? 'OTHER'}`);
-        return menuTree.folderName(folderId, i18n.language, fallback);
+        return menuTree.folderName(folderId, i18n.language, I18N('SCRIPT_SEQUENCE_NAME'));
     };
     const showSection = id => {
         const section = menuSections.find(item => item.id === id);
@@ -2516,7 +2625,7 @@
                         edit.append(input, treeIcon('+', I18N('SCRIPT_ADD_FOLDER'), () => { const child = references.addFolder(id, I18N('SCRIPT_SEQUENCE_NAME'), entry.id); treeOpen.add(entry.id); treeOpen.add(child); showSection(id); })); item.append(edit);
                     }
                 } else {
-                    if (id !== 'restart' && (['HERO_SKILLS', 'HERO_XP'].includes(entry.section) || Object.keys(automation.definitions[entry.section].fields).length)) item.append(treeIcon('⚙', I18N('SCRIPT_CONFIGURE'), () => showScriptSettings(entry.section, entry, id)));
+                    if (id !== 'restart' && (['HERO_SKILLS', 'HERO_XP', 'HERO_TITAN_GIFT'].includes(entry.section) || Object.keys(automation.definitions[entry.section].fields).length)) item.append(treeIcon('⚙', I18N('SCRIPT_CONFIGURE'), () => showScriptSettings(entry.section, entry, id)));
                     item.append(treeIcon('×', I18N('SCRIPT_REMOVE_REFERENCE'), () => { references.remove(id, entry.id); showSection(id); }));
                     const run = treeIcon('▶', I18N('SCRIPT_RUN_CONFIGURED'), () => { if (pilot.running) pilot.stop(); else void pilot.run([entry], 'manual_explicit'); });
                     run.classList.add('interface-run'); run.dataset.interfaceRun = entry.section; if (id !== 'restart') item.append(run);
@@ -2608,7 +2717,7 @@
                     toggle.setAttribute('aria-expanded', String(!children.hidden));
                     actions.append(toggle);
                     actions.append(treeIcon('×', I18N('SCRIPT_REMOVE_FOLDER'), () => { menuTree.removeFolder(node.id); showSection('scripts'); }));
-                } else if (section && (['HERO_SKILLS', 'HERO_XP'].includes(section) || Object.keys(automation.definitions[section].fields).length)) {
+                } else if (section && (['HERO_SKILLS', 'HERO_XP', 'HERO_TITAN_GIFT', 'INVENTORY_BOXES'].includes(section) || Object.keys(automation.definitions[section].fields).length)) {
                     actions.append(treeIcon('⚙', I18N('SCRIPT_CONFIGURE'), () => showScriptSettings(section)));
                 }
                 if (section) {

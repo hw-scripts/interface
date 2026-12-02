@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Interface",
-  "version": "3.6.88",
+  "version": "3.6.130",
   "description": "Extension interface testing",
   "author": "Miish",
   "homepage_url": "https://github.com/hw-scripts/interface",
@@ -19,6 +19,7 @@
         "hero-upgrade.js",
         "hero-experience.js",
         "game-units.js",
+        "titan-team-engine.js",
         "unit-palette.js",
         "gear-farm.js",
         "battle-scripts.js",

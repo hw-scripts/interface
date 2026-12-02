@@ -46,44 +46,4 @@ class InterfaceUnitPalette extends Array {
     limit(position, keys) { return this.addOverlay(position, 'limit', keys); }
     toggle(position, keys) { return this.addOverlay(position, 'toggle', keys); }
 
-    renderOverlays(unit) {
-        const fragment = document.createDocumentFragment();
-        const key = `${this.savekey}:controls`;
-        const readControls = () => {
-            try {
-                const saved = JSON.parse(InterfaceUnitPalette.storage.get(key) || '{}');
-                return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
-            } catch { return {}; }
-        };
-        const controls = readControls();
-        const properties = unit.properties;
-        for (const [position, entries] of Object.entries(this.overlays)) {
-            if (!entries.length) continue;
-            const group = document.createElement('div');
-            Object.assign(group.style, { position: 'absolute', display: 'flex', ...InterfaceUnitPalette.overlayPositions[position] });
-            for (const entry of entries) {
-                if (entry.kind === 'property') {
-                    const label = document.createElement('span');
-                    label.textContent = String(properties[entry.key] ?? '');
-                    group.append(label);
-                    continue;
-                }
-                const input = document.createElement('input');
-                input.type = entry.kind === 'limit' ? 'number' : 'checkbox';
-                if (entry.kind === 'limit') { input.min = '0'; input.step = '1'; input.value = controls[unit.id]?.[entry.key] ?? 0; }
-                else input.checked = controls[unit.id]?.[entry.key] === true;
-                input.addEventListener('pointerdown', event => event.stopPropagation());
-                input.addEventListener('dragstart', event => event.stopPropagation());
-                input.addEventListener('change', () => {
-                    if (entry.kind === 'limit' && (!Number.isSafeInteger(Number(input.value)) || Number(input.value) < 0)) return;
-                    const current = readControls();
-                    (current[unit.id] ??= {})[entry.key] = entry.kind === 'limit' ? Number(input.value) : input.checked;
-                    InterfaceUnitPalette.storage.set(key, JSON.stringify(current));
-                });
-                group.append(input);
-            }
-            fragment.append(group);
-        }
-        return fragment;
-    }
 }

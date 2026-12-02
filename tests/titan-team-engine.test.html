@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Titan team engine tests</title>
+<pre id="result">RUNNING</pre>
+<script src="../titan-team-engine.js"></script>
+<script>
+try {
+    const titans = [
+        { id: 1, element: 'earth', role: 'tank', power: 10 },
+        { id: 2, element: 'earth', power: 90 },
+        { id: 3, element: 'earth', power: 80 },
+        { id: 4, element: 'light', power: 70 },
+        { id: 5, element: 'light', power: 60 },
+        { id: 6, element: 'fire', power: 100 }
+    ];
+    const library = { titan: Object.fromEntries(titans.map(titan => [titan.id, { element: titan.element, roleExtended: titan.role === 'tank' ? ['melee_tank'] : [] }])) };
+    const spirits = { spirits: { earth: { level: 10, star: 2 }, light: { level: 5, star: 1 } } };
+    const engine = new InterfaceTitanTeamEngine(spirits, titans, library);
+    const team = engine.getDefenders();
+    if (team.length !== 5 || ![1, 2, 3, 4, 5].every(id => team.includes(id))) throw new Error('Totem activation and tank selection');
+    const fallback = new InterfaceTitanTeamEngine({ spirits: {} }, titans, library).getDefenders();
+    if (!fallback.includes(1)) throw new Error('Tank priority without totems');
+    let rejected = false;
+    try { engine.getDefenders({}); } catch { rejected = true; }
+    if (!rejected) throw new Error('Unsupported opponent must not be ignored');
+    rejected = false;
+    try { new InterfaceTitanTeamEngine({ spirits: {} }, [{ id: 1, power: 10 }], { titan: {} }).getDefenders(); } catch { rejected = true; }
+    if (!rejected) throw new Error('Missing metadata must not be guessed');
+    document.querySelector('#result').textContent = 'PASS 4';
+} catch (error) { document.querySelector('#result').textContent = `FAIL ${error.stack}`; }
+</script>
