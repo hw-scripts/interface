@@ -774,5 +774,6 @@
     "SCRIPT_INVENTORY_CHOICE_EMPTY":  "No selectable boxes found.",
     "SCRIPT_INVENTORY_CHOICE_INVALID":  "Enter shares with at least one positive number.",
     "SCRIPT_INVENTORY_CHOICE_STALE":  "Rewards changed. Check the box settings.",
-    "SCRIPT_OPTION_RECORDEDBOXES":  "Open titan artifact, prestige and titan development chests"
+    "SCRIPT_OPTION_RECORDEDBOXES":  "Open titan artifact, prestige and titan development chests",
+    "SCRIPT_OPTION_SESSIONRELOADHOURS":  "Forced session reload (hours, 1-5)"
 }

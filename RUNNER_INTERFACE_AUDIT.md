@@ -1,5 +1,7 @@
 # Порівняння Runner та Interface
 
+02.12.2026, Interface 3.6.131: у загальних параметрах ресету додано примусове перезавантаження сторінки через 1–5 годин (типово 4), без очікування завершення скриптів. HAR підтвердив успішний запит після ручного оновлення; автоматичний таймер у грі не перевірено, тести не запускалися.
+
 02.12.2026, Interface 3.6.130: прибрано автоматичні категорії та міграції дерев, заповнення автопілота, очищення повторних посилань і переміщення головного меню. Початковий список скриптів плаский; дерева старту й автопілота порожні. Копіювання папок і параметрів та заборону додавання другого посилання збережено. Перевірка в браузері й тести не проводилися. Класифікація скринь інвентаря за назвами залишається непідтвердженою.
 
 2026-12-02, Interface 3.6.129: inventory opening uses live library definitions, excludes banner, pattern and tournament hero/titan resource boxes, and uses user-entered ratios for choices with randomized remainder. Captured manual requests in opens HAR include 47, 48, 49, 51, 56, 71, 129, 149, 169, 170, 287, 296, 507, 513. Tests and live validation not performed. Review automatic classification against full library and verify in game.

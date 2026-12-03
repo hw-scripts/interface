@@ -774,5 +774,6 @@
     "SCRIPT_INVENTORY_CHOICE_EMPTY":  "Сундуки с выбором не найдены.",
     "SCRIPT_INVENTORY_CHOICE_INVALID":  "Введите доли, хотя бы одна должна быть положительной.",
     "SCRIPT_INVENTORY_CHOICE_STALE":  "Варианты наград изменились. Проверьте настройки сундука.",
-    "SCRIPT_OPTION_RECORDEDBOXES":  "Открывать сундуки артефактов титанов, престижа и развития титанов"
+    "SCRIPT_OPTION_RECORDEDBOXES":  "Открывать сундуки артефактов титанов, престижа и развития титанов",
+    "SCRIPT_OPTION_SESSIONRELOADHOURS":  "Принудительная перезагрузка сессии (часов, 1–5)"
 }

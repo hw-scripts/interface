@@ -774,5 +774,6 @@
     "SCRIPT_INVENTORY_CHOICE_EMPTY":  "Вибіркових скринь не знайдено.",
     "SCRIPT_INVENTORY_CHOICE_INVALID":  "Введіть долі, щонайменше одна має бути додатною.",
     "SCRIPT_INVENTORY_CHOICE_STALE":  "Варіанти нагород змінилися. Перевірте налаштування скрині.",
-    "SCRIPT_OPTION_RECORDEDBOXES":  "Відкривати скрині артефактів титанів, престижу та розвитку титанів"
+    "SCRIPT_OPTION_RECORDEDBOXES":  "Відкривати скрині артефактів титанів, престижу та розвитку титанів",
+    "SCRIPT_OPTION_SESSIONRELOADHOURS":  "Примусове перезавантаження сесії (годин, 1–5)"
 }

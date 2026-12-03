@@ -323,7 +323,7 @@ class InterfaceAutomation {
                 run: (settings, report, token) => new InterfaceHeroUpgrade(this.api).run(settings, report, token)
             },
             RESTART: {
-                fields: { blockPendingTimers: false, blockOnErrors: true, rebootCountdown: 10 },
+                fields: { blockPendingTimers: false, blockOnErrors: true, rebootCountdown: 10, sessionReloadHours: 4 },
                 endsSequence: true,
                 run: async (settings, report, token) => {
                     if (!this.restartRevision) return 'SCRIPT_NOTHING_TO_COLLECT';

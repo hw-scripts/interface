@@ -2449,6 +2449,16 @@
     const menuTree = automation.menuTree = new InterfaceMenuTree(automation, userStorage, menuSections, gameNavigationSections);
     const references = new InterfaceScriptReferences(automation, userStorage);
     automation.isRestartCritical = section => references.entries('restart').some(entry => entry.section === section);
+    let sessionReloadTimer;
+    const sessionStartedAt = performance.now();
+    const scheduleSessionReload = () => {
+        clearTimeout(sessionReloadTimer);
+        const hours = Number(automation.settings('RESTART').sessionReloadHours);
+        if (!Number.isInteger(hours) || hours < 1 || hours > 5) return;
+        const remaining = hours * 60 * 60 * 1000 - (performance.now() - sessionStartedAt);
+        sessionReloadTimer = setTimeout(() => location.reload(), Math.max(0, remaining));
+    };
+    scheduleSessionReload();
     pilot = new InterfaceAutopilot(automation, userStorage, {
         execute: entry => typeof entry === 'object' ? runScript(entry.section, null, null, true, entry.settings) : runScript(entry, null, null, true),
         sections: () => references.scheduled('autopilot'),
@@ -2540,8 +2550,10 @@
             if (id === 'restart') {
                 restartDraft ??= { ...automation.settings('RESTART') };
                 for (const [name, initial] of Object.entries(automation.definitions.RESTART.fields)) {
+                    if (restartReference && name === 'sessionReloadHours') continue;
                     const key = name === 'rebootCountdown' ? 'REBOOT_COUNTDOWN' : `SCRIPT_OPTION_${name.toUpperCase()}`;
-                    const input = settingInput(I18N(key), typeof initial === 'number' ? 'number' : 'checkbox', restartDraft[name], 0);
+                    const input = settingInput(I18N(key), typeof initial === 'number' ? 'number' : 'checkbox', restartDraft[name], name === 'sessionReloadHours' ? 1 : 0);
+                    if (name === 'sessionReloadHours') { input.max = '5'; input.step = '1'; }
                     input.addEventListener(typeof initial === 'boolean' ? 'change' : 'input', () => {
                         restartDraft[name] = typeof initial === 'boolean' ? input.checked : Number(input.value);
                     });
@@ -2640,9 +2652,10 @@
             panelBody.append(list);
             savePanel = () => {
                 if (id === 'restart') {
-                    if (!Number.isSafeInteger(restartDraft.rebootCountdown) || restartDraft.rebootCountdown < 0) return;
+                    if (!Number.isSafeInteger(restartDraft.rebootCountdown) || restartDraft.rebootCountdown < 0 ||
+                        !Number.isInteger(restartDraft.sessionReloadHours) || restartDraft.sessionReloadHours < 1 || restartDraft.sessionReloadHours > 5) return;
                     if (restartReference) references.update(restartReturnKind, restartReference.id, restartDraft);
-                    else automation.save('RESTART', restartDraft);
+                    else { automation.save('RESTART', restartDraft); scheduleSessionReload(); }
                     const target = restartReturnKind || 'scripts';
                     restartDraft = restartReference = restartReturnKind = null;
                     showSection(target);
