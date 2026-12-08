@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Merge', 'Split', 'Validate', 'Add')]
+    [ValidateSet('Merge', 'Split', 'Validate', 'Add', 'GenerateList')]
     [string]$Action = 'Validate',
     [string]$Key,
     [string]$English,
@@ -57,6 +57,12 @@ function Test-SameDictionary($expected, $actual, [string]$language) {
             throw "$language.json is not generated from translations.json at key: $translationKey"
         }
     }
+}
+
+if ($Action -eq 'GenerateList') {
+    Write-Json (Join-Path $directory '.json') $languages
+    Write-Host "Generated locale list: $($languages -join ', ')"
+    exit
 }
 
 if ($Action -eq 'Merge') {
@@ -123,6 +129,10 @@ foreach ($language in $languages) {
     } else {
         Write-Json (Join-Path $directory "$language.json") $dictionary
     }
+}
+
+if ($Action -ne 'Validate') {
+    Write-Json (Join-Path $directory '.json') $languages
 }
 
 if ($Action -eq 'Validate') {

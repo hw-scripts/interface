@@ -12,6 +12,12 @@ Generate `locales/en.json`, `locales/uk.json`, and `locales/ru.json`:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\locales\workshop\i18n.ps1 -Action Split
 ```
 
+`Split` and `Add` also generate `locales/.json` from the workshop's language list. To generate only that list:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\locales\workshop\i18n.ps1 -Action GenerateList
+```
+
 Check that all three files match the source:
 
 ```powershell

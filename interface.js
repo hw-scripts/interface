@@ -1,7 +1,7 @@
 (async function () {
     console.info('[Interface] Started');
 
-    //#region Get manifest data
+    //#region Listen for manifest data
     class Manifest {
         #ready;
 
@@ -39,7 +39,7 @@
 
     //#endregion
 
-    //#region Game integration
+    //#region Game class interception
     class Game {
         constructor() {
             this.classes = Object.create(null);
@@ -235,59 +235,6 @@
 
     theGame.lib = null;
 
-    // Read-only inspection of titan metadata in the loaded game library.
-    Object.defineProperty(window, 'interfaceTitanData', {
-        configurable: true,
-        value: () => ({
-            ready: theGame.lib != null,
-            tables: Object.fromEntries(Object.entries(theGame.lib ?? {})
-                .filter(([name]) => /titan|spirit|element/i.test(name)))
-        })
-    });
-
-    // Read-only inspection of the game's battle seed implementation.
-    Object.defineProperty(window, 'interfaceBattleSeedData', {
-        configurable: true,
-        value: () => {
-            const registry = theGame.registry;
-            if (!registry) return { ready: false, classes: {} };
-            const classes = {};
-            const pattern = /ultReseed|battleSeed_next|reseedIndex|historyHash|issueProof/i;
-            const battleThread = registry['game.battle.controller.thread.BattleThread'];
-            for (const [name, value] of Object.entries(registry)) {
-                if (typeof value !== 'function') continue;
-                const methods = {};
-                const detailed = /^(battle\.reseed\.|game\.battle\.controller\.reseed\.|game\.battle\.controller\.instant\.BattleInstantPlay$|game\.battle\.controller\.thread\.(BattlePresets|BattleThread)$|game\.battle\.controller\.BattleController$)/.test(name) ||
-                    typeof battleThread === 'function' && value !== battleThread && value.prototype instanceof battleThread;
-                if (detailed) methods.constructor = Function.prototype.toString.call(value);
-                for (const target of [value, value.prototype]) {
-                    if (!target) continue;
-                    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(target))) {
-                        if (typeof descriptor.value !== 'function') continue;
-                        const source = Function.prototype.toString.call(descriptor.value);
-                        if (detailed || pattern.test(source)) methods[key] = source;
-                    }
-                }
-                if (Object.keys(methods).length || /reseed|battleSeed|battle.*history/i.test(name))
-                    classes[name] = { properties: value.prototype?.__properties__ ?? null, methods };
-            }
-            return { ready: true, classes };
-        }
-    });
-
-    // Read-only diagnostics for the already loaded Outland rules; no game requests or battles.
-    Object.defineProperty(window, 'interfaceOutlandData', {
-        configurable: true,
-        value: () => ({
-            ready: theGame.lib != null,
-            libraryKeys: Object.keys(theGame.lib ?? {}),
-            bossTables: Object.fromEntries(Object.entries(theGame.lib ?? {})
-                .filter(([name]) => /boss/i.test(name))),
-            heroes: theGame.lib?.hero,
-            relatedClasses: Object.keys(theGame.registry ?? {})
-                .filter(name => /boss|teamgather/i.test(name))
-        })
-    });
     theGame.libraryReady = new Promise(resolve => { theGame.resolveLibrary = resolve; });
     theGame.setFunction('GameModel', GameModel => {
         const hook = () => {
@@ -362,7 +309,7 @@
         }
 
         async getUrl(name) {
-            this.#images ??= new GameImages();
+            this.#images ??= new (await Loader.loadClass('GameImages'))(ajax.original.fetch);
             return this.#images.getUrl(name);
         }
 
@@ -376,7 +323,7 @@
             if (!reference) return '';
             const texture = String(reference), separator = texture.lastIndexOf(':');
             if (separator > 0 || kind === 'hero') {
-                this.#images ??= new GameImages();
+                this.#images ??= new (await Loader.loadClass('GameImages'))(ajax.original.fetch);
                 const atlas = separator > 0 ? texture.slice(0, separator) : 'hero_icons_only/hero_icons_only.xml';
                 const name = separator >= 0 ? texture.slice(separator + 1) : texture.slice(texture.lastIndexOf('/') + 1);
                 return this.#images.get(atlas, name);
@@ -399,7 +346,7 @@
                 atlasKey = this.getAtlas('inventory', avatar.assetTypeAtlas)?.atlas;
                 textureName = avatar.assetOwnerId;
                 if (!atlasKey) {
-                    this.#images ??= new GameImages();
+                    this.#images ??= new (await Loader.loadClass('GameImages'))(ajax.original.fetch);
                     const indexedAtlases = (await this.#images.getAssetKeys()).filter(key => key.endsWith('.xml'));
                     const atlases = [...new Set([
                         ...indexedAtlases,
@@ -423,14 +370,14 @@
             }
 
             if (!atlasKey || !textureName) return '';
-            this.#images ??= new GameImages();
+            this.#images ??= new (await Loader.loadClass('GameImages'))(ajax.original.fetch);
             return this.#images.get(atlasKey, textureName);
         }
     }
     const gameAssets = new GameAssets(theGame);
     //#endregion
 
-    //#region Working with AJAX
+    //#region Network interception
     // AJAX send filter
     class AjaxSendFilter {
         constructor() {
@@ -533,9 +480,11 @@
                                         error: undefined,
                                         results: request.calls.map(call => ({
                                             ident: call.ident,
-                                            result: { response: call.name === 'stashClient'
-                                                ? call.args.data.map(() => true)
-                                                : { heroXp: { [call.args.heroId]: 0 } } }
+                                            result: {
+                                                response: call.name === 'stashClient'
+                                                    ? call.args.data.map(() => true)
+                                                    : { heroXp: { [call.args.heroId]: 0 } }
+                                            }
                                         }))
                                     };
                                     const value = isText ? JSON.stringify(replacement) : replacement;
@@ -637,48 +586,13 @@
             };
         }
     }
-    //#endregion
     const ajax = new AJAX();
-    const gameApi = new InterfaceGameApi(ajax.original);
-    // Read-only inventory metadata for identifying selectable loot boxes.
-    Object.defineProperty(window, 'interfaceInventoryData', {
-        configurable: true,
-        value: async () => {
-            const definitions = theGame.lib?.inventoryItem?.consumable;
-            if (!definitions || !gameApi.headers) throw new Error('Game data is not ready; wait for the game to load.');
-            const inventory = await gameApi.call('inventoryGet');
-            return {
-                consumables: Object.fromEntries(Object.entries(inventory?.consumable ?? {})
-                    .filter(([, amount]) => Number.isSafeInteger(Number(amount)) && Number(amount) > 0)
-                    .map(([id, amount]) => [id, { amount: Number(amount), definition: definitions[id] ?? null }])),
-                libraryKeys: Object.keys(theGame.lib),
-                lootBoxTables: Object.fromEntries(Object.entries(theGame.lib)
-                    .filter(([name]) => /loot.?box/i.test(name)))
-            };
-        }
-    });
-    // Explicit read-only export for inspecting current pet eligibility rules.
-    Object.defineProperty(window, 'interfacePetData', {
-        configurable: true,
-        value: async () => {
-            if (!theGame.lib || !gameApi.headers) throw new Error('Game data is not ready; wait for the game to load.');
-            const library = theGame.lib;
-            return {
-                pets: await gameApi.call('pet_getAll'),
-                petLibrary: library.pet,
-                relatedTables: Object.fromEntries(Object.entries(library)
-                    .filter(([name]) => /pet|favor|patron/i.test(name))),
-                relatedRules: Object.fromEntries(Object.entries(library.rule ?? {})
-                    .filter(([name, rule]) => /pet|favor|patron/i.test(name + ' ' + JSON.stringify(rule)))),
-                relatedClasses: Object.keys(theGame.registry ?? {})
-                    .filter(name => /pet|favor|patron/i.test(name))
-            };
-        }
-    });
+    const gameApi = null;
     ajax.gameApi = gameApi;
+    //#endregion
 
 
-    //#region Tasks
+    //#region Task definitions
     class Task {
         #lambda = null;
         #enabled = true;
@@ -856,7 +770,7 @@
     }
     //#endregion
 
-    //#region Bridge
+    //#region Bridge definition
     class Bridge {
         constructor(typeName) {
             let _lastId = 0;
@@ -931,8 +845,8 @@
             (value instanceof ArrayBuffer || ArrayBuffer.isView(value)
                 ? value.byteLength === 0
                 : Array.isArray(value)
-                ? value.length === 0
-                : typeof value === 'object' && Object.keys(value).length === 0);
+                    ? value.length === 0
+                    : typeof value === 'object' && Object.keys(value).length === 0);
         const data = {};
         if (!isEmpty(header)) data.header = header;
         if (!isEmpty(response)) data.response = response;
@@ -999,7 +913,7 @@
     });
     //#endregion
 
-    //#region Storage for internal variables
+    //#region In-memory storage
     class MemoryStorage {
         constructor() {
             this.memoryStorage = {};
@@ -1088,12 +1002,12 @@
                 throw new TypeError('Path must contain string or number keys');
         }
     }
-    //#endregion
     const memoryStorage = new MemoryStorage();
+    //#endregion
 
+    //#region Capture account ID from game response
     let resolveUserStorage;
     const userStorageReady = new Promise(resolve => { resolveUserStorage = resolve; });
-    //#region Prepare awaiting definitions
     memoryStorage.setFunction('userGetInfo', result => {
         const user = result?.response;
         if (user?.id == null)
@@ -1119,10 +1033,11 @@
     });
     //#endregion
 
-    //#region userStorage
+    //#region Account storage definition
     class UserStorage {
-        constructor(userId) {
+        constructor(userId, scriptRegistry) {
             this.prefix = `${manifest.name}:${userId ?? 'default'}:`;
+            this.scriptRegistry = scriptRegistry;
             this.dirty = new Set();
             this.pendingWrite = false;
             for (const name of ['settings', 'scriptTree', 'startTree', 'autoTree']) {
@@ -1132,6 +1047,40 @@
                     ? !value || typeof value !== 'object' || Array.isArray(value)
                     : !Array.isArray(value);
                 if (initialize) value = name === 'settings' ? {} : [];
+                let changed = false;
+                if (name !== 'settings') {
+                    const found = new Set();
+                    const reconcile = nodes => {
+                        let subtreeChanged = false;
+                        for (let i = nodes.length - 1; i >= 0; i--) {
+                            const node = nodes[i];
+                            if (Array.isArray(node?.children)) {
+                                if (reconcile(node.children)) {
+                                    if (name === 'startTree' || name === 'autoTree')
+                                        node.id = crypto.randomUUID();
+                                    subtreeChanged = true;
+                                }
+                            } else if (typeof node?.scriptName === 'string') {
+                                if (!scriptRegistry.has(node.scriptName)) {
+                                    nodes.splice(i, 1);
+                                    changed = true;
+                                    subtreeChanged = true;
+                                } else {
+                                    found.add(node.scriptName);
+                                }
+                            }
+                        }
+                        return subtreeChanged;
+                    };
+                    reconcile(value);
+                    if (name === 'scriptTree') {
+                        for (const scriptName of scriptRegistry.keys()) {
+                            if (found.has(scriptName)) continue;
+                            value.push({ scriptName, params: {} });
+                            changed = true;
+                        }
+                    }
+                }
                 let property = this.observe(name, value);
                 Object.defineProperty(this, name, {
                     enumerable: true,
@@ -1142,7 +1091,7 @@
                         this.markDirty(name);
                     }
                 });
-                if (initialize) this.markDirty(name);
+                if (initialize || changed) this.markDirty(name);
             }
         }
         observe(name, value) {
@@ -1209,6 +1158,18 @@
             if (index === undefined) index = children.length;
             if (!Number.isInteger(index) || index < 0 || index > children.length) throw new RangeError('Invalid position');
             const copy = JSON.parse(JSON.stringify(node));
+            const names = new Set();
+            const checkScripts = item => {
+                if (Array.isArray(item.children)) {
+                    for (const child of item.children) checkScripts(child);
+                } else if (typeof item.scriptName === 'string') {
+                    if (!this.scriptRegistry.has(item.scriptName)) throw new RangeError('Script not found in registry');
+                    if (names.has(item.scriptName) || this.treeFindScript(tree, item.scriptName))
+                        throw new RangeError('Script already exists in tree');
+                    names.add(item.scriptName);
+                }
+            };
+            checkScripts(copy);
             const identifyFolders = item => {
                 if (!Array.isArray(item.children)) return;
                 item.id ??= crypto.randomUUID();
@@ -1221,8 +1182,21 @@
         treeRemove(tree, path) {
             if (!Array.isArray(path) || !path.length) throw new RangeError('Cannot remove tree root');
             const node = this.treeGet(tree, path);
+            if (tree === 'scriptTree' && !Array.isArray(node.children) && node.scriptName)
+                throw new RangeError('Cannot remove script from script tree');
             const parent = this.treeGet(tree, path.slice(0, -1));
             (Array.isArray(parent) ? parent : parent.children).splice(path[path.length - 1], 1);
+            if (tree === 'scriptTree' && Array.isArray(node.children)) {
+                const scripts = [];
+                const collect = nodes => {
+                    for (const child of nodes) {
+                        if (Array.isArray(child.children)) collect(child.children);
+                        else if (child.scriptName) scripts.push(child);
+                    }
+                };
+                collect(node.children);
+                this.treeGet(tree).push(...scripts);
+            }
             this.treeChangeFolders(tree, path.slice(0, -1));
             return node;
         }
@@ -1275,7 +1249,10 @@
             };
             return find(this.treeGet(tree));
         }
-        scriptGet(scriptName, param) { return this.treeFindScript('scriptTree', scriptName)?.params?.[param]; }
+        scriptGet(scriptName, param) {
+            const params = this.treeFindScript('scriptTree', scriptName)?.params;
+            return param === undefined ? params : params?.[param];
+        }
         scriptSet(scriptName, param, value) { this.treeSetParam('scriptTree', scriptName, param, value); }
         startGet(scriptName, param) { return this.treeFindScript('startTree', scriptName)?.params?.[param]; }
         startSet(scriptName, param, value) { this.treeSetParam('startTree', scriptName, param, value); }
@@ -1321,7 +1298,99 @@
     }
     //#endregion
 
+    //#region Diagnostics
+    // Read-only inspection of titan metadata in the loaded game library.
+    Object.defineProperty(window, 'interfaceTitanData', {
+        configurable: true,
+        value: () => ({
+            ready: theGame.lib != null,
+            tables: Object.fromEntries(Object.entries(theGame.lib ?? {})
+                .filter(([name]) => /titan|spirit|element/i.test(name)))
+        })
+    });
+    // Read-only inspection of the game's battle seed implementation.
+    Object.defineProperty(window, 'interfaceBattleSeedData', {
+        configurable: true,
+        value: () => {
+            const registry = theGame.registry;
+            if (!registry) return { ready: false, classes: {} };
+            const classes = {};
+            const pattern = /ultReseed|battleSeed_next|reseedIndex|historyHash|issueProof/i;
+            const battleThread = registry['game.battle.controller.thread.BattleThread'];
+            for (const [name, value] of Object.entries(registry)) {
+                if (typeof value !== 'function') continue;
+                const methods = {};
+                const detailed = /^(battle\.reseed\.|game\.battle\.controller\.reseed\.|game\.battle\.controller\.instant\.BattleInstantPlay$|game\.battle\.controller\.thread\.(BattlePresets|BattleThread)$|game\.battle\.controller\.BattleController$)/.test(name) ||
+                    typeof battleThread === 'function' && value !== battleThread && value.prototype instanceof battleThread;
+                if (detailed) methods.constructor = Function.prototype.toString.call(value);
+                for (const target of [value, value.prototype]) {
+                    if (!target) continue;
+                    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(target))) {
+                        if (typeof descriptor.value !== 'function') continue;
+                        const source = Function.prototype.toString.call(descriptor.value);
+                        if (detailed || pattern.test(source)) methods[key] = source;
+                    }
+                }
+                if (Object.keys(methods).length || /reseed|battleSeed|battle.*history/i.test(name))
+                    classes[name] = { properties: value.prototype?.__properties__ ?? null, methods };
+            }
+            return { ready: true, classes };
+        }
+    });
+    // Read-only diagnostics for the already loaded Outland rules; no game requests or battles.
+    Object.defineProperty(window, 'interfaceOutlandData', {
+        configurable: true,
+        value: () => ({
+            ready: theGame.lib != null,
+            libraryKeys: Object.keys(theGame.lib ?? {}),
+            bossTables: Object.fromEntries(Object.entries(theGame.lib ?? {})
+                .filter(([name]) => /boss/i.test(name))),
+            heroes: theGame.lib?.hero,
+            relatedClasses: Object.keys(theGame.registry ?? {})
+                .filter(name => /boss|teamgather/i.test(name))
+        })
+    });
+    // Read-only inventory metadata for identifying selectable loot boxes.
+    Object.defineProperty(window, 'interfaceInventoryData', {
+        configurable: true,
+        value: async () => {
+            const definitions = theGame.lib?.inventoryItem?.consumable;
+            if (!definitions || !gameApi.headers) throw new Error('Game data is not ready; wait for the game to load.');
+            const inventory = await gameApi.call('inventoryGet');
+            return {
+                consumables: Object.fromEntries(Object.entries(inventory?.consumable ?? {})
+                    .filter(([, amount]) => Number.isSafeInteger(Number(amount)) && Number(amount) > 0)
+                    .map(([id, amount]) => [id, { amount: Number(amount), definition: definitions[id] ?? null }])),
+                libraryKeys: Object.keys(theGame.lib),
+                lootBoxTables: Object.fromEntries(Object.entries(theGame.lib)
+                    .filter(([name]) => /loot.?box/i.test(name)))
+            };
+        }
+    });
+    // Explicit read-only export for inspecting current pet eligibility rules.
+    Object.defineProperty(window, 'interfacePetData', {
+        configurable: true,
+        value: async () => {
+            if (!theGame.lib || !gameApi.headers) throw new Error('Game data is not ready; wait for the game to load.');
+            const library = theGame.lib;
+            return {
+                pets: await gameApi.call('pet_getAll'),
+                petLibrary: library.pet,
+                relatedTables: Object.fromEntries(Object.entries(library)
+                    .filter(([name]) => /pet|favor|patron/i.test(name))),
+                relatedRules: Object.fromEntries(Object.entries(library.rule ?? {})
+                    .filter(([name, rule]) => /pet|favor|patron/i.test(name + ' ' + JSON.stringify(rule)))),
+                relatedClasses: Object.keys(theGame.registry ?? {})
+                    .filter(name => /pet|favor|patron/i.test(name))
+            };
+        }
+    });
+    //#endregion
+
+    //#region Initialize manifest and loader
     await manifest.load(5000);
+    Loader.resourceBaseUrl = manifest.resource_BaseUrl;
+    //#endregion
 
     //#region Events pseudo-class
     const Events = (() => {
@@ -1338,38 +1407,63 @@
     })();
     //#endregion
 
+    //#region Initialize bridge
     const bridge = new Bridge(manifest.typeName);
+    //#endregion
 
-    const userStorage = new UserStorage(await userStorageReady); // Await the real login and user info retrieval to ensure userStorage is ready for use
-    InterfaceUnitPalette.storage = userStorage;
-    const automation = new InterfaceAutomation(theGame, gameApi, userStorage);
-    automation.userInfo = memoryStorage.memoryStorage.user.info;
-    automation.communityRequest = (url, options) => bridge.get(url, options);
-    valkyriesBlessing = userStorage.get('valkyriesBlessing') === 'true';
+    //#region Script registration
+    class InterfaceScript {
+        static registry = new Map();
+
+        static register(scriptName, scriptParameter, scriptFunction) {
+            this.registry.set(scriptName, new InterfaceScript(scriptParameter, scriptFunction));
+        }
+
+        static getScript(name) {
+            return this.registry.get(name);
+        }
+
+        constructor(parameter, lambda) {
+            this.parameter = parameter;
+            this.lambda = lambda;
+        }
+
+        run(ownParameters = {}) {
+            return this.lambda({ ...this.parameter, ...ownParameters });
+        }
+    }
+
+    for (const name of await Loader.loadList('scripts')) {
+        const { source, parameters } = await Loader.loadScript(name);
+        const lambda = eval(`(${source})`);
+        InterfaceScript.register(name, parameters, lambda);
+    }
+    //#endregion
+
+    //#region Read account storage and reconcile trees
+    const userStorage = new UserStorage(await userStorageReady, InterfaceScript.registry); // Await the real login and user info retrieval to ensure userStorage is ready for use
+    valkyriesBlessing = userStorage.settingsGet('valkyriesBlessing') === true;
+    //#endregion
+
 
     //#region Language
-    const availableLanguages = [
-        { code: 'uk', name: 'Українська' },
-        { code: 'en', name: 'English' },
-        { code: 'ru', name: 'Русский' },
-        { code: '__reload', nameKey: 'NAV_RESTART' }
-    ];
+    const availableLanguages = (await Loader.loadList('locales'))
+        .map(code => {
+            const name = new Intl.DisplayNames([code], { type: 'language' }).of(code);
+            return { code, name: name.charAt(0).toLocaleUpperCase(code) + name.slice(1) };
+        });
     class Language {
         constructor(language) {
             this.language = language;
             this.translations = {};
             if (language)
-                userStorage.set('language', language);
+                userStorage.settingSet('language', language);
         }
         async load() {
             if (!this.language)
                 return;
             try {
-                const url = `${manifest.resource_BaseUrl}locales/${encodeURIComponent(this.language)}.json`;
-                const response = await ajax.original.fetch.call(window, url);
-                if (!response.ok)
-                    throw new Error(`Language file returned HTTP ${response.status}`);
-                const dictionary = await response.json();
+                const dictionary = await Loader.loadLocale(this.language);
                 if (!dictionary || typeof dictionary !== 'object' || Array.isArray(dictionary))
                     throw new TypeError('Language file must contain an object');
 
@@ -1386,7 +1480,7 @@
                 : `%${key}%`;
         }
     }
-    const language = userStorage.get('language')?.trim().toLowerCase()
+    const language = userStorage.settingsGet('language')?.trim().toLowerCase()
         || document.querySelector('.user-control-lang-button-label')
             ?.textContent.trim().toLowerCase()
         || null;
@@ -1394,14 +1488,352 @@
 
     await i18n.load();
 
-    //#endregion
     function I18N(key_name) { return i18n.get(key_name); }
+    //#endregion
+
+    //#region Event handlers
+    let autopilotDraft = { enabled: false, idleMinutes: 5, intervals: {} };
+
+    function onLanguageChange(event) {
+        const language = event.currentTarget.value;
+        if (language !== '__reload') {
+            userStorage.settingSet('language', language);
+            userStorage.flush();
+        }
+        location.reload();
+    }
+
+    function onMenuClick(event) {
+        const section = document.getElementById(`${event.currentTarget.id}Section`);
+        if (!section) return;
+        for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
+            panel.hidden = panel !== section;
+        if (section.id === 'settingsSection') {
+            const form = section.querySelector('form');
+            form.elements.valkyriesBlessing.checked = userStorage.settingsGet('valkyriesBlessing') === true;
+            form.elements.messageTTL.value = userStorage.settingsGet('messageTTL') ?? 0;
+            form.elements.messageLimit.value = userStorage.settingsGet('messageLimit') ?? 20;
+        } else if (section.id === 'autopilotSection') {
+            let saved;
+            try { saved = JSON.parse(userStorage.get('autopilotSettings') || '{}'); } catch { saved = {}; }
+            autopilotDraft = {
+                enabled: saved.enabled === true,
+                idleMinutes: Math.max(5, Number(saved.idleMinutes) || 5),
+                intervals: saved.intervals && typeof saved.intervals === 'object' ? { ...saved.intervals } : {}
+            };
+            const form = section.querySelector('form');
+            form.elements.autopilotEnabled.checked = autopilotDraft.enabled;
+            form.elements.autopilotIdle.value = autopilotDraft.idleMinutes;
+            refreshTree('autoTree');
+        }
+    }
+
+    function onAutopilotChange(event) {
+        const input = event.currentTarget;
+        if (input.name === 'autopilotEnabled') autopilotDraft.enabled = input.checked;
+        else if (input.name === 'autopilotIdle') autopilotDraft.idleMinutes = Number(input.value);
+        else if (input.name.startsWith('interval:'))
+            autopilotDraft.intervals[input.name.slice('interval:'.length)] = input.value === '' ? 5 : Math.max(0, Number(input.value));
+    }
+
+    function onAutopilotSave(event) {
+        if (!Number.isFinite(autopilotDraft.idleMinutes) || autopilotDraft.idleMinutes < 5) return;
+        if (Object.values(autopilotDraft.intervals).some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) return;
+        userStorage.set('autopilotSettings', JSON.stringify(autopilotDraft));
+        onPanelClose(event);
+    }
+
+    function onPanelClose(event) {
+        event.currentTarget.closest('section').hidden = true;
+    }
+
+    function onScriptEnabledChange(event) {
+        const id = event.currentTarget.closest('li').id;
+        const separator = id.indexOf(':');
+        const tree = id.slice(0, separator);
+        const scriptName = id.slice(separator + 1);
+        if (tree === 'scriptTree') {
+            userStorage.scriptSet(scriptName, 'enabled', event.currentTarget.checked);
+            return;
+        }
+        const find = (nodes, path = []) => {
+            for (let i = 0; i < nodes.length; i++) {
+                const node = nodes[i];
+                if (node.scriptName === scriptName) return [...path, i];
+                if (Array.isArray(node.children)) {
+                    const found = find(node.children, [...path, i]);
+                    if (found) return found;
+                }
+            }
+        };
+        const path = find(userStorage.treeGet(tree));
+        if (!path) return;
+        userStorage.treeGet(tree, path).enabled = event.currentTarget.checked;
+        userStorage.treeChangeFolders(tree, path.slice(0, -1));
+        refreshTree(tree);
+    }
+
+    function onSettingsSave(event) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const ttl = Number(form.elements.messageTTL.value);
+        const limit = Number(form.elements.messageLimit.value);
+        if (!Number.isFinite(ttl) || ttl < 0 || !Number.isFinite(limit) || limit < 1) return;
+        valkyriesBlessing = form.elements.valkyriesBlessing.checked;
+        userStorage.settingSet('valkyriesBlessing', valkyriesBlessing);
+        userStorage.settingSet('messageTTL', ttl);
+        userStorage.settingSet('messageLimit', limit);
+        userStorage.flush();
+        onPanelClose(event);
+    }
+
+    function onInterfaceToggle() {
+        const sidebar = document.getElementById('interfaceSidebar');
+        const open = sidebar.classList.toggle('sidebar_open');
+        document.querySelector('.sidebar__overlay')?.classList.toggle('sidebar__overlay_show', open);
+    }
+
+    function treeForSection(element) {
+        return { scriptsSection: 'scriptTree', startupSection: 'startTree', autopilotSection: 'autoTree' }[element.closest('section')?.id];
+    }
+
+    const treeOpen = new Set();
+
+    function treePath(tree, id, nodes = userStorage.treeGet(tree), parent = []) {
+        for (let index = 0; index < nodes.length; index++) {
+            const node = nodes[index], path = [...parent, index];
+            if ((node.scriptName || node.id) === id) return path;
+            if (Array.isArray(node.children)) {
+                const found = treePath(tree, id, node.children, path);
+                if (found) return found;
+            }
+        }
+        return null;
+    }
+
+    function refreshTree(tree) {
+        document.getElementById(`tree-${tree}`)?.refresh();
+        if (tree === 'scriptTree') {
+            document.getElementById('picker-startTree')?.refresh();
+            document.getElementById('picker-autoTree')?.refresh();
+        }
+    }
+
+    function treeItem(element) {
+        const item = element.closest('li');
+        if (!item) return null;
+        const separator = item.id.indexOf(':');
+        if (separator < 0) return null;
+        const tree = item.id.slice(0, separator), id = item.id.slice(separator + 1);
+        const path = treePath(tree, id);
+        return path ? { tree, path, node: userStorage.treeGet(tree, path) } : null;
+    }
+
+    function onAddFolder(event) {
+        const tree = treeForSection(event.currentTarget);
+        if (!tree) return;
+        const parent = treeItem(event.currentTarget);
+        const name = prompt(I18N('SCRIPT_ADD_FOLDER'), I18N('SCRIPT_SEQUENCE_NAME'));
+        if (name === null || !name.trim()) return;
+        userStorage.treeAdd(tree, parent?.path ?? [], { name: name.trim(), children: [] }, 0);
+        if (parent) treeOpen.add(`${tree}:${parent.node.id}`);
+        const destination = userStorage.treeGet(tree, parent?.path ?? []);
+        const children = Array.isArray(destination) ? destination : destination.children;
+        treeOpen.add(`${tree}:${children[0].id}`);
+        refreshTree(tree);
+    }
+
+    function onRenameFolder(event) {
+        const item = treeItem(event.currentTarget);
+        if (!item || !Array.isArray(item.node.children)) return;
+        const name = prompt(I18N('SCRIPT_RENAME_FOLDER'), item.node.name ?? '');
+        if (name === null) return;
+        const wasOpen = treeOpen.delete(`${item.tree}:${item.node.id}`);
+        userStorage.treeRename(item.tree, item.path, name.trim());
+        if (wasOpen) treeOpen.add(`${item.tree}:${item.node.id}`);
+        refreshTree(item.tree);
+    }
+
+    function onRemoveTreeItem(event) {
+        const item = treeItem(event.currentTarget);
+        if (!item) return;
+        userStorage.treeRemove(item.tree, item.path);
+        refreshTree(item.tree);
+        document.getElementById(`picker-${item.tree}`)?.refresh();
+    }
+
+    function onFolderEnabledChange(event) {
+        const item = treeItem(event.currentTarget);
+        if (!item || !Array.isArray(item.node.children)) return;
+        const wasOpen = treeOpen.delete(`${item.tree}:${item.node.id}`);
+        item.node.enabled = event.currentTarget.checked;
+        userStorage.treeChangeFolders(item.tree, item.path);
+        if (wasOpen) treeOpen.add(`${item.tree}:${item.node.id}`);
+        refreshTree(item.tree);
+    }
+
+    function onFolderToggle(event) {
+        const item = treeItem(event.currentTarget);
+        if (!item) return;
+        const key = `${item.tree}:${item.node.id}`;
+        if (event.currentTarget.open) treeOpen.add(key);
+        else treeOpen.delete(key);
+    }
+
+    function onTreeDragStart(event) {
+        if (event.target.closest('button, input, select, a')) { event.preventDefault(); return; }
+        const item = treeItem(event.currentTarget);
+        if (!item) return;
+        event.stopPropagation();
+        event.dataTransfer.setData('text/plain', JSON.stringify({ tree: item.tree, id: item.node.scriptName || item.node.id }));
+        event.dataTransfer.effectAllowed = 'move';
+    }
+
+    function onTreeDragOver(event) {
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
+    function onTreeDrop(event) {
+        event.preventDefault();
+        event.stopPropagation();
+        let dragged;
+        try { dragged = JSON.parse(event.dataTransfer.getData('text/plain')); } catch { return; }
+        const tree = treeForSection(event.currentTarget);
+        if (!tree || dragged.tree !== tree) return;
+        const source = treePath(tree, dragged.id);
+        if (!source) return;
+        const target = event.currentTarget.tagName === 'LI' ? treeItem(event.currentTarget) : null;
+        let parent = [], index;
+        if (target) {
+            const box = event.currentTarget.getBoundingClientRect();
+            const relative = (event.clientY - box.top) / Math.max(box.height, 1);
+            if (Array.isArray(target.node.children) && relative > 0.25 && relative < 0.75) {
+                parent = target.path;
+            } else {
+                parent = target.path.slice(0, -1);
+                index = target.path[target.path.length - 1] + (relative >= 0.5 ? 1 : 0);
+            }
+        }
+        try { userStorage.treeMove(tree, source, parent, index); }
+        catch (error) { if (!(error instanceof RangeError)) throw error; return; }
+        refreshTree(tree);
+    }
+
+    function onPickScript(event) {
+        const tree = treeForSection(event.currentTarget);
+        const id = event.currentTarget.closest('li').id;
+        const name = id.slice(`picker:${tree}:`.length);
+        if (!InterfaceScript.registry.has(name) || userStorage.treeFindScript(tree, name)) return;
+        const params = { ...(userStorage.scriptGet(name) ?? {}) };
+        delete params.enabled;
+        userStorage.treeAdd(tree, [], { scriptName: name, params });
+        refreshTree(tree);
+        document.getElementById(`picker-${tree}`)?.refresh();
+    }
+
+    function onPickFolder(event) {
+        event.preventDefault();
+        event.stopPropagation();
+        const tree = treeForSection(event.currentTarget);
+        const id = event.currentTarget.closest('li').id.slice(`picker:${tree}:`.length);
+        const sourcePath = treePath('scriptTree', id);
+        if (!sourcePath) return;
+        const source = userStorage.treeGet('scriptTree', sourcePath);
+        if (!Array.isArray(source.children)) return;
+        const copyFolder = (folder, parentPath) => {
+            const parent = userStorage.treeGet(tree, parentPath);
+            const children = Array.isArray(parent) ? parent : parent.children;
+            let destination = children.find(node => Array.isArray(node.children) && node.id === folder.id);
+            if (!destination) {
+                userStorage.treeAdd(tree, parentPath, { id: folder.id, name: folder.name, children: [] });
+                destination = children[children.length - 1];
+            }
+            for (const child of folder.children) {
+                const target = treePath(tree, destination.id);
+                if (Array.isArray(child.children)) {
+                    copyFolder(child, target);
+                } else if (child.scriptName && InterfaceScript.registry.has(child.scriptName)) {
+                    const existing = treePath(tree, child.scriptName);
+                    if (existing) {
+                        userStorage.treeMove(tree, existing, target);
+                    } else {
+                        const params = { ...(userStorage.scriptGet(child.scriptName) ?? {}) };
+                        delete params.enabled;
+                        userStorage.treeAdd(tree, target, { scriptName: child.scriptName, params });
+                    }
+                }
+            }
+        };
+        copyFolder(source, []);
+        refreshTree(tree);
+        document.getElementById(`picker-${tree}`)?.refresh();
+    }
+
+    let scriptSettings = { tree: '', name: '', entries: [] };
+
+    function onScriptConfigure(event) {
+        const item = treeItem(event.currentTarget);
+        if (!item?.node.scriptName) return;
+        const script = InterfaceScript.getScript(item.node.scriptName);
+        if (!script) return;
+        const saved = item.node.params ?? {};
+        scriptSettings = {
+            tree: item.tree,
+            name: item.node.scriptName,
+            entries: Object.entries(script.parameter).map(([name, initial]) => ({
+                name,
+                type: typeof initial,
+                value: saved[name] ?? initial,
+                initial,
+                label: item.node.scriptName === 'CLAN_DUNGEON' && name === 'avoidDeaths' ? 'SETTING_DUNGEON_AVOID_DEATHS'
+                    : item.node.scriptName === 'RESTART' && name === 'rebootCountdown' ? 'REBOOT_COUNTDOWN'
+                    : item.node.scriptName === 'BOSS' && name === 'battles' ? 'SCRIPT_OPTION_OUTLANDBATTLES'
+                    : item.node.scriptName === 'HERO_SKILLS' && name === 'reserveGold' ? 'SCRIPT_OPTION_SKILLSRESERVEGOLD'
+                    : `SCRIPT_OPTION_${name.toUpperCase()}`,
+                min: ['RESTART', 'HERO_UPGRADE', 'HERO_SKILLS', 'ITEM_EXCHANGE', 'ENERGY_BOXES', 'TITAN_ARENA', 'ADVENTURE', 'ADVENTURE_SOLO'].includes(item.node.scriptName) || name === 'limit' ? 0 : 1
+            }))
+        };
+        document.getElementById('scriptSettingsTitle').textContent = `${I18N(`NAV_${scriptSettings.name}`)} — ${I18N('SCRIPT_CONFIGURE')}`;
+        document.getElementById('scriptSettingsFields').refresh();
+        for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
+            panel.hidden = panel.id !== 'scriptSettings';
+    }
+
+    function onScriptSettingsSave(event) {
+        event.preventDefault();
+        const values = [];
+        for (const entry of scriptSettings.entries) {
+            const input = event.currentTarget.elements.namedItem(entry.name);
+            let value = input.value;
+            if (entry.type === 'boolean') value = input.checked;
+            else if (entry.type === 'number') {
+                value = Number(value);
+                if (!Number.isFinite(value)) return;
+            } else if (entry.type === 'object') {
+                try { value = JSON.parse(value); } catch { return; }
+            }
+            values.push([entry.name, value]);
+        }
+        for (const [name, value] of values)
+            userStorage.treeSetParam(scriptSettings.tree, scriptSettings.name, name, value);
+        refreshTree(scriptSettings.tree);
+        onScriptSettingsCancel();
+    }
+
+    function onScriptSettingsCancel() {
+        const sections = { scriptTree: 'scriptsSection', startTree: 'startupSection', autoTree: 'autopilotSection' };
+        for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
+            panel.hidden = panel.id !== sections[scriptSettings.tree];
+    }
+    //#endregion
 
     //#region Template renderer
     class TemplateRenderer {
         constructor(template, evaluate) {
             this.template = template;
             this.evaluate = evaluate;
+            this.templates = new Map();
         }
 
         render() {
@@ -1409,6 +1841,13 @@
             template.innerHTML = this.template;
 
             const fragment = template.content;
+            for (const definition of fragment.querySelectorAll('template[id][parameter]')) {
+                this.templates.set(definition.id, {
+                    parameter: definition.getAttribute('parameter'),
+                    source: definition.innerHTML
+                });
+                definition.remove();
+            }
             this.renderOverrides(fragment);
             this.renderExpressions(fragment, this.evaluate);
             this.renderFinalisations(fragment);
@@ -1418,24 +1857,67 @@
 
         renderOverrides(root, evaluate = this.evaluate) {
             for (const element of [...root.children]) {
+                const selector = element.getAttribute('switch');
+                if (selector !== null) {
+                    for (const candidate of [...element.children]) {
+                        if (!candidate.matches(selector) || !candidate.hasAttribute('case')) continue;
+                        const condition = candidate.getAttribute('case');
+                        candidate.removeAttribute('case');
+                        if (!evaluate(condition)) candidate.remove();
+                    }
+                    element.removeAttribute('switch');
+                }
                 const expression = element.getAttribute('foreach');
                 if (expression === null) {
                     this.renderOverrides(element, evaluate);
                     continue;
                 }
+                if (element.tagName === 'SELECT' && ['OPTION', 'OPTGROUP'].includes(element.firstElementChild?.tagName)) {
+                    const source = element.firstElementChild.outerHTML;
+                    element.firstElementChild.remove();
+                    const tail = element.firstElementChild;
+                    let generated = [];
+                    element.refresh = () => {
+                        for (const item of generated) item.remove();
+                        generated = [];
+                        evaluate(`for (const ${expression}) { callback((code, callback) => eval(code)); }`, localEvaluate => {
+                            const template = document.createElement('template');
+                            template.innerHTML = source;
+                            const fragment = template.content;
+                            this.renderOverrides(fragment, localEvaluate);
+                            this.renderExpressions(fragment, localEvaluate);
+                            this.renderFinalisations(fragment);
+                            generated.push(...fragment.childNodes);
+                            element.insertBefore(fragment, tail);
+                        });
+                    };
+                    element.refresh();
+                    continue;
+                }
+                const reference = element.getAttribute('template');
+                const match = reference?.match(/^([A-Za-z_$][\w$]*)\((.+)\)$/s);
+                const definition = match && this.templates.get(match[1]);
+                if (reference && (!match || !definition)) throw new Error(`Unknown template: ${reference}`);
                 const source = document.createElement('template');
-                source.content.append(document.createTextNode(element.innerHTML));
+                source.content.append(document.createTextNode(definition ? definition.source : element.innerHTML));
                 element.replaceChildren(source);
                 element.refresh = () => {
                     for (const child of [...element.childNodes]) if (child !== source) child.remove();
                     evaluate(`for (const ${expression}) { callback((code, callback) => eval(code)); }`, localEvaluate => {
-                        const template = document.createElement('template');
-                        template.innerHTML = source.content.textContent;
-                        const fragment = template.content;
-                        this.renderOverrides(fragment, localEvaluate);
-                        this.renderExpressions(fragment, localEvaluate);
-                        this.renderFinalisations(fragment);
-                        element.append(fragment);
+                        const renderItem = itemEvaluate => {
+                            const template = document.createElement('template');
+                            template.innerHTML = source.content.textContent;
+                            const fragment = template.content;
+                            this.renderOverrides(fragment, itemEvaluate);
+                            this.renderExpressions(fragment, itemEvaluate);
+                            this.renderFinalisations(fragment);
+                            element.append(fragment);
+                        };
+                        if (definition) {
+                            localEvaluate(`(function(${definition.parameter}) { callback((code, callback) => eval(code)); })(${match[2]})`, renderItem);
+                        } else {
+                            renderItem(localEvaluate);
+                        }
                     });
                 };
                 element.refresh();
@@ -1482,6 +1964,11 @@
                 select.value = select.getAttribute('value');
         }
 
+        inputFinalisation(input) {
+            if (input.type === 'checkbox' && input.hasAttribute('checked'))
+                input.checked = input.getAttribute('checked') !== 'false';
+        }
+
         renderExpressions(root, evaluate) {
             const walker = document.createTreeWalker(
                 root,
@@ -1502,9 +1989,23 @@
         }
 
         renderAttributes(element, evaluate) {
-            for (const attribute of element.attributes)
+            for (const attribute of [...element.attributes]) {
+                const hidden = ['hidden', 'open'].includes(attribute.name) && attribute.value.match(/^\s*\{\{\s*(.*?)\s*\}\}\s*$/s);
+                if (hidden) {
+                    if (!evaluate(hidden[1])) element.removeAttribute(attribute.name);
+                    else attribute.value = '';
+                    continue;
+                }
+                const handler = ['onchange', 'oninput', 'onclick', 'onsubmit', 'ondragstart', 'ondragover', 'ondrop', 'ontoggle'].includes(attribute.name) && attribute.value.match(/^\s*\{\{\s*(.*?)\s*\}\}\s*$/s);
+                if (handler) {
+                    const name = attribute.name;
+                    element.removeAttribute(attribute.name);
+                    element[name] = evaluate(handler[1]);
+                    continue;
+                }
                 attribute.value =
                     this.renderExpression(attribute.value, evaluate);
+            }
         }
 
         renderExpression(text, evaluate) {
@@ -1530,232 +2031,9 @@
     };
     //#endregion
 
-    //#region Game images
-    class GameImages {
-        constructor() {
-            this.cache = new Map();
-            this.assetIndexes = new Map();
-            this.atlases = new Map();
-            this.images = new Map();
-        }
 
-        async get(atlasKey, textureName) {
-            const key = JSON.stringify([atlasKey, textureName]);
-            if (!this.cache.has(key))
-                this.cache.set(key, this.load(atlasKey, textureName));
-
-            const result = await this.cache.get(key);
-            if (!result)
-                this.cache.delete(key);
-            return result;
-        }
-
-        fetchCached(cache, url, read) {
-            if (!cache.has(url)) {
-                const request = ajax.original.fetch.call(window, url)
-                    .then(response => {
-                        if (!response.ok) throw new Error(`HTTP ${response.status}: ${url}`);
-                        return read(response);
-                    })
-                    .catch(error => {
-                        if (cache.get(url) === request) cache.delete(url);
-                        throw error;
-                    });
-                cache.set(url, request);
-            }
-            return cache.get(url);
-        }
-
-        async getUrl(name) {
-            const flashVars = window.NXFlashVars;
-            const indexUrl = String(flashVars?.index_url?.asset_index ?? '');
-            const staticUrl = String(flashVars?.static_url ?? '').replace(/\/+$/, '');
-            if (!indexUrl || !staticUrl) return '';
-            const index = await this.fetchCached(this.assetIndexes, indexUrl, response =>
-                indexUrl.toLowerCase().includes('.gz')
-                    ? new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json()
-                    : response.json());
-            const path = index[name]?.path;
-            return path ? `${staticUrl}/assets/${path}` : '';
-        }
-
-        async getAssetKeys() {
-            const indexUrl = String(window.NXFlashVars?.index_url?.asset_index ?? '');
-            if (!indexUrl) return [];
-            const index = await this.fetchCached(this.assetIndexes, indexUrl, response =>
-                indexUrl.toLowerCase().includes('.gz')
-                    ? new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json()
-                    : response.json());
-            return Object.keys(index);
-        }
-
-        async getBest(atlases, textureName, width, height) {
-            const candidates = [];
-            const fileName = `${textureName}.png`;
-            const files = (await this.getAssetKeys()).filter(key =>
-                key === fileName || key.endsWith(`/${fileName}`));
-            for (const assetKey of files) {
-                try {
-                    const imageUrl = await this.getUrl(assetKey);
-                    const blob = await this.fetchCached(this.images, imageUrl, response => response.blob());
-                    const image = await createImageBitmap(blob);
-                    candidates.push({ assetKey, imageUrl, width: image.width, height: image.height });
-                    image.close?.();
-                } catch (error) {
-                    console.warn('Unable to inspect avatar image', assetKey, error);
-                }
-            }
-            for (const atlas of atlases) {
-                const texture = await this.readTexture(atlas, textureName);
-                if (texture && !candidates.some(item => item.atlasKey === texture.atlasKey))
-                    candidates.push(texture);
-            }
-            const sufficient = candidates.filter(item => item.width >= width && item.height >= height);
-            const ranked = sufficient.length ? sufficient : candidates;
-            ranked.sort((a, b) => sufficient.length
-                ? a.width * a.height - b.width * b.height
-                : Math.min(b.width / width, b.height / height) - Math.min(a.width / width, a.height / height));
-            const selected = ranked[0];
-
-            if (!selected) return '';
-            return selected.assetKey ? selected.imageUrl : this.get(selected.atlasKey, textureName);
-        }
-
-        // Reads a named texture from a game atlas, using the HWrunner algorithm.
-        // Mapping user.avatarId to atlasKey and textureName is added separately.
-        async readTexture(atlasKey, textureName) {
-            try {
-                atlasKey = String(atlasKey)
-                    .replace(/^.*?\/assets\//i, '')
-                    .replace(/\.([a-f0-9]{16,})\.xml$/i, '.xml');
-                textureName = String(textureName);
-                const flashVars = window.NXFlashVars;
-                const indexUrl = String(flashVars?.index_url?.asset_index ?? '');
-                const staticUrl = String(flashVars?.static_url ?? '').replace(/\/+$/, '');
-                if (!indexUrl || !staticUrl) {
-                    return '';
-                }
-                const index = await this.fetchCached(this.assetIndexes, indexUrl, response =>
-                    indexUrl.toLowerCase().includes('.gz')
-                        ? new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json()
-                        : response.json());
-                if (!index[atlasKey]) {
-                    const matches = Object.keys(index).filter(key => key.endsWith(`/${atlasKey}`));
-                    if (matches.length === 1) atlasKey = matches[0];
-                }
-                const atlasPath = index[atlasKey]?.path;
-                if (!atlasPath) {
-                    return '';
-                }
-                const atlasUrl = `${staticUrl}/assets/${atlasPath}`;
-                const atlas = await this.fetchCached(this.atlases, atlasUrl, response => response.text());
-                const imagePath = atlas.match(/<TextureAtlas\b[^>]*\bimagePath\s*=\s*["'](.*?)["']/i)?.[1];
-                const frame = atlas.match(new RegExp(`<SubTexture\\b(?=[^>]*\\bname\\s*=\\s*["']${textureName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'])[^>]*>`, 'i'))?.[0];
-                if (!imagePath || !frame) {
-                    return '';
-                }
-                const readAttribute = (name) => Number(frame.match(new RegExp(`\\b${name}\\s*=\\s*["'](\\d+)["']`, 'i'))?.[1]);
-                const [x, y, width, height] = ['x', 'y', 'width', 'height'].map(readAttribute);
-
-                const imageKey = atlasKey.slice(0, atlasKey.lastIndexOf('/') + 1) + imagePath;
-                const imageAssetPath = index[imageKey]?.path;
-                if (!imageAssetPath || ![x, y, width, height].every(Number.isFinite)
-                    || x < 0 || y < 0 || width <= 0 || height <= 0) {
-                    return '';
-                }
-                const imageUrl = `${staticUrl}/assets/${imageAssetPath}`;
-                return { atlasKey, imageUrl, x, y, width, height };
-            } catch (error) {
-                console.warn('Unable to read game texture', atlasKey, textureName, error);
-                return null;
-            }
-        }
-
-        async load(atlasKey, textureName) {
-            try {
-                const texture = await this.readTexture(atlasKey, textureName);
-                if (!texture) return '';
-                const { imageUrl, x, y, width, height } = texture;
-                const blob = await this.fetchCached(this.images, imageUrl, response => response.blob());
-                const image = await createImageBitmap(blob);
-
-                const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
-                canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, width, height);
-                image.close?.();
-                return canvas.toDataURL();
-            } catch (error) {
-                console.warn('Unable to load game image', atlasKey, textureName, error);
-                return '';
-            }
-        }
-    }
-
-    //#endregion
 
     //#region Template source
-    const gameNavigationSections = [
-        'MISSION',
-        'ARENA',
-        'GRAND',
-        'CHEST',
-        'SKILLS',
-        'SOCIAL_GIFT',
-        'CLAN',
-        'ENCHANT',
-        'TOWER',
-        'RATING',
-        'CHALLENGE',
-        'BOSS',
-        'CHAT',
-        'CLAN_DUNGEON',
-        'CLAN_CHEST',
-        'TITAN_GIFT',
-        'CLAN_RAID',
-        'ASGARD',
-        'HERO_ASCENSION',
-        'ROLE_ASCENSION',
-        'ASCENSION_CHEST',
-        'TITAN_MISSION',
-        'TITAN_ARENA',
-        'TITAN_ARTIFACT',
-        'TITAN_ARTIFACT_CHEST',
-        'TITAN_VALLEY',
-        'TITAN_SPIRITS',
-        'TITAN_ARTIFACT_MERCHANT',
-        'TITAN_ARENA_HALL_OF_FAME',
-        'CLAN_PVP',
-        'CLAN_PVP_MERCHANT',
-        'CLAN_GLOBAL_PVP',
-        'CLAN_GLOBAL_PVP_TITAN',
-        'ARTIFACT',
-        'ZEPPELIN',
-        'ARTIFACT_CHEST',
-        'ARTIFACT_MERCHANT',
-        'EXPEDITIONS',
-        'SUBSCRIPTION',
-        'NY2018_GIFTS',
-        'NY2018_TREE',
-        'NY2018_WELCOME',
-        'ADVENTURE',
-        'ADVENTURESOLO',
-        'SANCTUARY',
-        'PET_MERCHANT',
-        'PET_LIST',
-        'PET_SUMMON',
-        'BOSS_RATING_EVENT',
-        'BRAWL',
-    ];
-    const menuSections = [
-        { id: 'settings', title: 'MENU_GENERAL_SETTINGS' },
-        { id: 'startup', title: 'MENU_STARTUP' },
-        { id: 'scripts', title: 'MENU_SCRIPTS' },
-        { id: 'autopilot', title: 'MENU_AUTOPILOT' },
-        { id: 'restart', title: 'NAV_RESTART', hidden: true },
-        { id: 'navigation', title: 'MENU_NAVIGATION', hidden: true },
-        { id: 'heroes', title: 'MENU_FARM_HEROES', hidden: true }
-    ];
     const menuTemplate = `
 <style>
     #interfaceSidebar .interface-menu-header { display: flex; align-items: center; gap: 12px; padding: 16px 20px; }
@@ -1763,18 +2041,17 @@
     #interfaceSidebar .interface-menu-version { display: block; font-size: 14px; font-weight: 400; opacity: .7; }
     #interfaceSidebar .interface-language { flex: 0 0 auto; padding: 4px 6px; border: 1px solid #d9bd7b; border-radius: 6px; background: #fffad6; color: #47230e; font: inherit; font-size: 16px; cursor: pointer; }
     #interfaceSidebar .interface-language:focus-visible { outline: 2px solid #f2bf69; outline-offset: 3px; }
-    #interfaceSidebar .interface-menu-close, #interfacePanel .interface-cancel { background: transparent; border: 0; color: inherit; font: inherit; font-size: 26px; cursor: pointer; padding: 4px 10px; }
+    #interfaceSidebar .interface-menu-close, .interface-panel .interface-cancel { background: transparent; border: 0; color: inherit; font: inherit; font-size: 26px; cursor: pointer; padding: 4px 10px; }
     #interfaceSidebar .interface-menu-actions { display: grid; gap: 5px; padding: 10px 12px; }
-    #interfaceSidebar .interface-menu-action, #interfacePanel .interface-menu-action { box-sizing: border-box; width: 100%; padding: 7px 10px; margin: 0; height: auto; min-height: 36px; justify-content: flex-start; font: inherit; font-size: 16px; line-height: 1.3; text-align: left; cursor: pointer; }
+    #interfaceSidebar .interface-menu-action, .interface-panel .interface-menu-action { box-sizing: border-box; width: 100%; padding: 7px 10px; margin: 0; height: auto; min-height: 36px; justify-content: flex-start; font: inherit; font-size: 16px; line-height: 1.3; text-align: left; cursor: pointer; }
     #interfaceSidebar .interface-menu-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
     #interfaceSidebar .interface-menu-row > .interface-menu-action { flex: 1; min-width: 0; }
     #interfaceSidebar .interface-log-action { box-sizing: border-box; flex: 0 0 38px; width: 38px; height: 38px; padding: 8px; border: 1px solid #d9bd7b; border-radius: 7px; background: #fffad6; color: #704018; cursor: pointer; }
     #interfaceSidebar .interface-log-action:not(:disabled):hover { background: #f7e8b5; }
     #interfaceSidebar .interface-log-action:not(:disabled):active { transform: translateY(2px); background: #e9d39a; box-shadow: inset 0 2px 4px #70401855; }
     #interfaceSidebar .interface-log-action:disabled { opacity: .4; cursor: default; }
-    #interfaceSidebar .interface-log-action svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-    #interfaceSidebar .interface-menu-action:hover, #interfacePanel .interface-menu-action:hover { background: #ffebab; }
-    #interfaceSidebar button:focus-visible, #interfaceSidebar a:focus-visible, #interfacePanel button:focus-visible { outline: 2px solid #f2bf69; outline-offset: 3px; }
+    #interfaceSidebar .interface-menu-action:hover, .interface-panel .interface-menu-action:hover { background: #ffebab; }
+    #interfaceSidebar button:focus-visible, #interfaceSidebar a:focus-visible, .interface-panel button:focus-visible { outline: 2px solid #f2bf69; outline-offset: 3px; }
     #interfaceSidebar { position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 90vw); height: 100dvh; z-index: 10002; transform: translateX(100%); color: #47230e; font-family: "Noto Sans", sans-serif; font-size: 16px; }
     #interfaceSidebar.sidebar_open { transform: translateX(0); }
     #interfaceSidebar .sidebar__content { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
@@ -1789,7 +2066,6 @@
     #interfaceModal button { flex: 0 0 42px; width: 42px; height: 42px; padding: 9px; border: 0; border-radius: 4px; color: white; cursor: pointer; }
     #interfaceModal button[value="go"] { background: #28783c; }
     #interfaceModal button[value="cancel"] { background: #a33333; }
-    #interfaceModal button svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     #interfaceModal .interface-modal-body { overflow: auto; max-height: calc(80vh - 64px); padding: 12px; font-size: 16px; }
     #interfaceModal .interface-modal-body > [hidden] { display: none; }
     #interfaceModal .interface-palette-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--interface-palette-size, 96px)); gap: 8px; padding: 10px; background: #172235; border: 1px solid #34455f; border-radius: 10px; }
@@ -1812,74 +2088,109 @@
     #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] { height: 23px; background: #111c2ded; border-color: #7284a0; }
     #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; background: transparent; border: 0; }
     #interfaceModal .interface-palette-loop { display: contents; }
-    #interfacePanel { flex: 1; min-height: 0; }
-    #interfacePanelForm { display: flex; flex-direction: column; height: 100%; }
-    #interfacePanel .interface-panel-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #d9bd7b; }
-    #interfacePanel h2 { flex: 1; margin: 0; font-size: 18px; }
-    #interfacePanel .interface-log-save, #interfacePanel .interface-header-add { flex: 0 0 38px; }
-    #interfacePanel .interface-confirm, #interfacePanel .interface-cancel { border: 0; border-radius: 4px; padding: 6px 12px; color: white; font-size: 20px; cursor: pointer; }
-    #interfacePanel .interface-confirm { background: #28783c; }
-    #interfacePanel .interface-cancel { background: #a33333; }
-    #interfacePanel .interface-panel-body { overflow-y: auto; min-height: 0; padding: 10px 12px; }
-    #interfacePanel .interface-setting { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
-    #interfacePanel input, #interfacePanel select, #interfacePanel .interface-script-picker { font: inherit; }
-    #interfacePanel input[type="number"] { width: 80px; }
+    .interface-panel { flex: 1; min-height: 0; }
+    .interface-panel form { display: flex; flex-direction: column; height: 100%; }
+    .interface-panel .interface-panel-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #d9bd7b; }
+    .interface-panel h2 { flex: 1; margin: 0; font-size: 18px; }
+    .interface-panel .interface-log-save, .interface-panel .interface-header-add { flex: 0 0 38px; }
+    .interface-panel .interface-confirm, .interface-panel .interface-cancel { border: 0; border-radius: 4px; padding: 6px 12px; color: white; font-size: 20px; cursor: pointer; }
+    .interface-panel .interface-confirm { background: #28783c; }
+    .interface-panel .interface-cancel { background: #a33333; }
+    .interface-panel .interface-panel-body { overflow-y: auto; min-height: 0; padding: 10px 12px; }
+    .interface-panel .interface-setting { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+    .interface-panel input, .interface-panel select, .interface-panel .interface-script-picker { font: inherit; }
+    .interface-panel input[type="number"] { width: 80px; }
     #interfaceLog { position: fixed; z-index: 10001; top: 16px; left: 16px; right: calc(min(560px, 90vw) + 16px); bottom: 16px; overflow-y: auto; color: #f5f5f5; text-shadow: 0 1px 2px #000; overflow-wrap: anywhere; pointer-events: auto; }
     #interfaceLog > div { margin-bottom: 6px; padding: 8px 12px; background: #fffad6ed; color: #47230e; text-shadow: none; border-radius: 8px; font: 14px/1.5 "Noto Sans", sans-serif; }
     @media (max-width: 720px) { #interfaceLog { right: 16px; bottom: 55vh; } #interfaceSidebar.interface-section-open { top: 45vh; height: 55vh; width: 100vw; } }
-    #interfacePanel .interface-script-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-    #interfacePanel .interface-script-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 8px; border: 1px solid #e2cd98; background: #fff4c4; border-radius: 4px; font-size: 16px; }
-    #interfacePanel .interface-script-picker { margin: 0 0 10px; font-size: 16px; }
-    #interfacePanel .interface-script-picker summary { cursor: pointer; padding: 6px; }
-    #interfacePanel .interface-picker-children { margin-left: 16px; border-left: 1px solid #d9bd7b; padding-left: 8px; }
-    #interfacePanel .interface-picker-row { display: list-item; min-height: 42px; }
-    #interfacePanel .interface-picker-row > .interface-tree-icon { float: right; }
-    #interfacePanel .interface-picker-script { width: 100%; text-align: left; padding: 7px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-    #interfacePanel .interface-script-list > li[hidden] { display: none; }
-    #interfacePanel .interface-collect-accordion { grid-column: 1 / -1; min-width: 0; }
-    #interfacePanel .interface-collect-children { display: grid; gap: 4px; padding-left: 16px; }
-    #interfacePanel .interface-collect-group summary { cursor: grab; padding: 5px 0; font-weight: 600; }
-    #interfacePanel .interface-collect-group.interface-dragging { opacity: .45; }
-    #interfacePanel .interface-collect-group-items { display: grid; gap: 4px; padding-left: 12px; }
-    #interfacePanel .interface-collect-order { margin: 4px 0; }
-    #interfacePanel .interface-collect-order-hint { font-size: 12px; opacity: .75; margin: 4px 0; }
-    #interfacePanel .interface-collect-position { font-size: 11px; opacity: .7; margin-right: 5px; }
-    #interfacePanel .interface-collect-child[draggable] { cursor: grab; }
-    #interfacePanel .interface-collect-child.interface-dragging { opacity: .45; }
-    #interfacePanel .interface-collect-child { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; padding: 5px; border-left: 2px solid #d9bd7b; }
-    #interfacePanel .interface-script-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; }
-    #interfacePanel .interface-tree-tools { display: flex; flex-wrap: nowrap; gap: 3px; align-items: center; }
-    #interfacePanel .interface-tree-icon { box-sizing: border-box; display: inline-flex; flex: 0 0 38px; width: 38px; height: 38px; align-items: center; justify-content: center; border: 1px solid #d9bd7b; border-radius: 7px; background: #fffad6; color: #704018; cursor: pointer; padding: 8px; }
-    #interfacePanel .interface-tree-icon svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-    #interfacePanel .interface-tree-icon:hover { background: #f7e8b5; }
-    #interfacePanel .interface-tree-icon.interface-run { flex-basis: 152px; width: 152px; background: #28783c; border-color: #28783c; color: white; }
-    #interfacePanel .interface-tree-icon.interface-run:hover { background: #1e6330; }
-    #interfacePanel .interface-tree-icon.interface-confirm { background: #28783c; color: white; border-color: #28783c; padding: 8px; }
-    #interfacePanel .interface-tree-icon.interface-confirm.interface-header-run { flex-basis: 152px; width: 152px; }
-    #interfacePanel .interface-header-run svg { width: 20px; height: 20px; }
-    #interfacePanel .interface-tree-icon.interface-cancel { background: #a33333; color: white; border-color: #a33333; padding: 8px; }
-    #interfacePanel .interface-tree-icon.interface-run svg { width: 20px; height: 20px; }
-    #interfacePanel .interface-tree-children .interface-tree-icon:not(.interface-run) { flex-basis: 34px; width: 34px; height: 34px; }
-    #interfacePanel .interface-tree-children .interface-tree-icon.interface-run { flex-basis: 136px; width: 136px; }
-    #interfacePanel .interface-folder-edit { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; padding: 6px 0 2px 18px; }
-    #interfacePanel .interface-folder-edit input { flex: 1; min-width: 0; }
-    #interfacePanel .interface-script-actions .interface-menu-action { flex: 0 1 auto; width: auto; padding: 4px 6px; min-height: 32px; font-size: 13px; text-align: center; }
-    #interfacePanel .interface-script-name { min-width: 0; overflow-wrap: anywhere; }
-    #interfacePanel .interface-script-list li.interface-sequence-item { grid-template-columns: auto minmax(0, 1fr) auto; }
-    #interfacePanel .interface-script-list li[data-reference-id] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    #interfacePanel [data-reference-id] .interface-script-name { flex: 1 1 120px; }
-    #interfacePanel [data-reference-id] input[type=number] { width: 65px; }
-    #interfacePanel [data-sequence-script] { position: relative; z-index: 1; pointer-events: auto; cursor: pointer; margin: 0 4px 0 0; }
-    #interfacePanel .interface-script-link { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-    #interfacePanel .interface-script-link:hover { text-decoration: underline; }
-    #interfacePanel .interface-script-list li[draggable] { cursor: grab; }
-    #interfacePanel .interface-script-list li.interface-dragging { opacity: .45; }
-    #interfacePanel .interface-script-status:empty { display: none; }
-    @media (max-width: 520px) { #interfacePanel .interface-script-list li { grid-template-columns: minmax(0, 1fr); } }
-    #interfacePanel .interface-menu-action:disabled { opacity: .45; cursor: default; }
-    #interfacePanel .interface-tree-children { grid-column: 1 / -1; margin-left: 20px; padding-left: 12px; border-left: 1px solid #d9bd7b; }
-    #interfacePanel .interface-script-status { opacity: .7; font-size: 14px; }
+    .interface-panel .interface-script-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .interface-panel .interface-script-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 8px; border: 1px solid #e2cd98; background: #fff4c4; border-radius: 4px; font-size: 16px; }
+    .interface-panel .interface-script-picker { margin: 0 0 10px; font-size: 16px; }
+    .interface-panel .interface-script-picker summary { cursor: pointer; padding: 6px; }
+    .interface-panel .interface-picker-children { margin-left: 16px; border-left: 1px solid #d9bd7b; padding-left: 8px; }
+    .interface-panel .interface-picker-row { display: list-item; min-height: 42px; }
+    .interface-panel .interface-picker-row > .interface-tree-icon { float: right; }
+    .interface-panel .interface-picker-script { width: 100%; text-align: left; padding: 7px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+    .interface-panel .interface-script-list > li[hidden] { display: none; }
+    .interface-panel .interface-collect-accordion { grid-column: 1 / -1; min-width: 0; }
+    .interface-panel .interface-collect-children { display: grid; gap: 4px; padding-left: 16px; }
+    .interface-panel .interface-collect-group summary { cursor: grab; padding: 5px 0; font-weight: 600; }
+    .interface-panel .interface-collect-group.interface-dragging { opacity: .45; }
+    .interface-panel .interface-collect-group-items { display: grid; gap: 4px; padding-left: 12px; }
+    .interface-panel .interface-collect-order { margin: 4px 0; }
+    .interface-panel .interface-collect-order-hint { font-size: 12px; opacity: .75; margin: 4px 0; }
+    .interface-panel .interface-collect-position { font-size: 11px; opacity: .7; margin-right: 5px; }
+    .interface-panel .interface-collect-child[draggable] { cursor: grab; }
+    .interface-panel .interface-collect-child.interface-dragging { opacity: .45; }
+    .interface-panel .interface-collect-child { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; padding: 5px; border-left: 2px solid #d9bd7b; }
+    .interface-panel .interface-script-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; }
+    .interface-panel .interface-tree-tools { display: flex; flex-wrap: nowrap; gap: 3px; align-items: center; }
+    .interface-panel .interface-tree-icon { box-sizing: border-box; display: inline-flex; flex: 0 0 38px; width: 38px; height: 38px; align-items: center; justify-content: center; border: 1px solid #d9bd7b; border-radius: 7px; background: #fffad6; color: #704018; cursor: pointer; padding: 8px; }
+    .interface-panel .interface-tree-icon:hover { background: #f7e8b5; }
+    .interface-panel .interface-tree-icon.interface-run { flex-basis: 152px; width: 152px; background: #28783c; border-color: #28783c; color: white; }
+    .interface-panel .interface-tree-icon.interface-run:hover { background: #1e6330; }
+    .interface-panel .interface-tree-icon.interface-confirm { background: #28783c; color: white; border-color: #28783c; padding: 8px; }
+    .interface-panel .interface-tree-icon.interface-confirm.interface-header-run { flex-basis: 152px; width: 152px; }
+    .interface-panel .interface-tree-icon.interface-cancel { background: #a33333; color: white; border-color: #a33333; padding: 8px; }
+    .interface-panel .interface-tree-children .interface-tree-icon:not(.interface-run) { flex-basis: 34px; width: 34px; height: 34px; }
+    .interface-panel .interface-tree-children .interface-tree-icon.interface-run { flex-basis: 136px; width: 136px; }
+    .interface-panel .interface-folder-edit { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; padding: 6px 0 2px 18px; }
+    .interface-panel .interface-folder-edit input { flex: 1; min-width: 0; }
+    .interface-panel .interface-script-actions .interface-menu-action { flex: 0 1 auto; width: auto; padding: 4px 6px; min-height: 32px; font-size: 13px; text-align: center; }
+    .interface-panel .interface-script-name { min-width: 0; overflow-wrap: anywhere; }
+    .interface-panel .interface-script-list li.interface-sequence-item { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .interface-panel .interface-script-list li[data-reference-id] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .interface-panel [data-reference-id] .interface-script-name { flex: 1 1 120px; }
+    .interface-panel [data-reference-id] input[type=number] { width: 65px; }
+    .interface-panel [data-sequence-script] { position: relative; z-index: 1; pointer-events: auto; cursor: pointer; margin: 0 4px 0 0; }
+    .interface-panel .interface-script-link { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .interface-panel .interface-script-link:hover { text-decoration: underline; }
+    .interface-panel .interface-script-list li[draggable] { cursor: grab; }
+    .interface-panel .interface-script-list li.interface-dragging { opacity: .45; }
+    .interface-panel .interface-script-status:empty { display: none; }
+    @media (max-width: 520px) { .interface-panel .interface-script-list li { grid-template-columns: minmax(0, 1fr); } }
+    .interface-panel .interface-menu-action:disabled { opacity: .45; cursor: default; }
+    .interface-panel .interface-tree-children { grid-column: 1 / -1; margin-left: 20px; padding-left: 12px; border-left: 1px solid #d9bd7b; }
+    .interface-panel .interface-script-status { opacity: .7; font-size: 14px; }
 </style>
+<template id="treeNode" parameter="item">
+    <li id="{{ item.tree + ':' + (item.node.scriptName || item.node.id) }}" class="interface-sequence-item" draggable="true" ondragstart="{{ onTreeDragStart }}" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}" switch="div">
+        <div case="item.node.children">
+            <input type="checkbox" checked="{{ item.node.enabled !== false }}" onchange="{{ onFolderEnabledChange }}">
+            <input type="number" min="0" name="{{ 'interval:' + item.node.id }}" value="{{ autopilotDraft.intervals[item.node.id] ?? 5 }}" title="{{ I18N('AUTOPILOT_INTERVAL') }}" oninput="{{ onAutopilotChange }}" hidden="{{ item.tree !== 'autoTree' || item.depth !== 0 }}">
+            <details open="{{ treeOpen.has(item.tree + ':' + item.node.id) }}" ontoggle="{{ onFolderToggle }}">
+                <summary>{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }}</summary>
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_RENAME_FOLDER') }}" onclick="{{ onRenameFolder }}">&#9998;</button>
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_FOLDER') }}" onclick="{{ onRemoveTreeItem }}">&#10005;</button>
+                <ul class="interface-script-list interface-tree-children" forEach="child of item.node.children" template="treeNode({ node: child, tree: item.tree, depth: item.depth + 1 })"></ul>
+            </details>
+        </div>
+        <div case="item.node.scriptName">
+            <input type="checkbox" checked="{{ item.tree === 'scriptTree' ? item.node.params?.enabled === true : item.node.enabled !== false }}" onchange="{{ onScriptEnabledChange }}">
+            <input type="number" min="0" name="{{ 'interval:' + item.node.scriptName }}" value="{{ autopilotDraft.intervals[item.node.scriptName] ?? 5 }}" title="{{ I18N('AUTOPILOT_INTERVAL') }}" oninput="{{ onAutopilotChange }}" hidden="{{ item.tree !== 'autoTree' || item.depth !== 0 }}">
+            <span class="interface-script-name">{{ I18N('NAV_' + item.node.scriptName) }}<span class="interface-script-status"></span></span>
+            <div class="interface-script-actions">
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onScriptConfigure }}" hidden="{{ Object.keys(InterfaceScript.getScript(item.node.scriptName).parameter).length === 0 }}">&#9881;</button>
+                <button type="button" class="interface-tree-icon interface-run" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_REFERENCE') }}" onclick="{{ onRemoveTreeItem }}" hidden="{{ item.tree === 'scriptTree' }}">&#10005;</button>
+            </div>
+        </div>
+    </li>
+</template>
+<template id="pickerNode" parameter="item">
+    <li id="{{ 'picker:' + item.tree + ':' + (item.node.scriptName || item.node.id) }}" switch="div">
+        <div case="item.node.children">
+            <details>
+                <summary>{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }} <button type="button" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onPickFolder }}">&#43;</button></summary>
+                <ul forEach="child of item.node.children" template="pickerNode({ node: child, tree: item.tree })"></ul>
+            </details>
+        </div>
+        <div case="item.node.scriptName">
+            <button type="button" class="interface-picker-script" onclick="{{ onPickScript }}" hidden="{{ !!userStorage.treeFindScript(item.tree, item.node.scriptName) }}">{{ I18N('NAV_' + item.node.scriptName) }}</button>
+        </div>
+    </li>
+</template>
 <section id="interfaceSidebar" class="sidebar">
     <div class="sidebar__content">
         <div class="sidebar__control interface-menu-header">
@@ -1887,39 +2198,112 @@
                 {{ manifest.name }}
                 <span class="interface-menu-version">{{ manifest.version }}</span>
             </a>
-            <select id="interfaceLanguage" class="interface-language" aria-label="{{ I18N('MENU_LANGUAGE') }}" forEach="languageOption of availableLanguages">
-                <option value="{{ languageOption.code }}">{{ languageOption.nameKey ? I18N(languageOption.nameKey) : languageOption.name }}</option>
+            <select id="interfaceLanguage" class="interface-language" aria-label="{{ I18N('MENU_LANGUAGE') }}" value="{{ i18n.language }}" onchange="{{ onLanguageChange }}" forEach="languageOption of availableLanguages">
+                <option value="{{ languageOption.code }}">{{ languageOption.name }}</option>
+                <option disabled>---</option>
+                <option value="__reload">{{ I18N('NAV_RESTART') }}</option>
             </select>
-            <button type="button" class="interface-menu-close" data-interface-close aria-label="{{ I18N('MENU_CLOSE') }}">&times;</button>
+            <button type="button" class="interface-menu-close" aria-label="{{ I18N('MENU_CLOSE') }}" onclick="{{ onInterfaceToggle }}">&times;</button>
         </div>
         <nav class="interface-menu-actions">
-            ${menuSections.filter(section => !section.hidden).map(section => `<div class="interface-menu-row"><button type="button" class="interface-menu-action menu__help-support-button" data-interface-dialog="${section.id}">{{ I18N('${section.title}') }}</button>${section.id === 'settings' ? `<button type="button" class="interface-log-action" data-interface-log-save title="{{ I18N('MESSAGE_LOG_SAVE') }}" aria-label="{{ I18N('MESSAGE_LOG_SAVE') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l2 2v16H5zM8 3v6h8V3M8 21v-8h8v8"/></svg></button><button type="button" class="interface-log-action" data-interface-log-clear title="{{ I18N('MESSAGE_LOG_CLEAR') }}" aria-label="{{ I18N('MESSAGE_LOG_CLEAR') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7M14 10v7"/></svg></button>` : ''}</div>`).join('')}
+            <div class="interface-menu-row">
+                <button id="settings" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_GENERAL_SETTINGS') }}</button>
+                <button type="button" class="interface-log-action" title="{{ I18N('MESSAGE_LOG_SAVE') }}" aria-label="{{ I18N('MESSAGE_LOG_SAVE') }}">&#128190;</button>
+                <button type="button" class="interface-log-action" title="{{ I18N('MESSAGE_LOG_CLEAR') }}" aria-label="{{ I18N('MESSAGE_LOG_CLEAR') }}">&#128465;</button>
+            </div>
+            <div class="interface-menu-row"><button id="startup" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_STARTUP') }}</button></div>
+            <div class="interface-menu-row"><button id="scripts" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_SCRIPTS') }}</button></div>
+            <div class="interface-menu-row"><button id="autopilot" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_AUTOPILOT') }}</button></div>
         </nav>
-        <section id="interfacePanel" hidden aria-labelledby="interfacePanelTitle">
-            <form id="interfacePanelForm">
+        <section id="settingsSection" class="interface-panel" hidden>
+            <form onsubmit="{{ onSettingsSave }}">
                 <div class="interface-panel-header">
-                    <h2 id="interfacePanelTitle" class="menu__help-title"></h2>
-                    <button type="button" class="interface-tree-icon interface-header-add" data-interface-add-folder title="{{ I18N('SCRIPT_ADD_FOLDER') }}" aria-label="{{ I18N('SCRIPT_ADD_FOLDER') }}" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-                    <button type="submit" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg></button>
-                    <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+                    <h2 class="menu__help-title">{{ I18N('MENU_GENERAL_SETTINGS') }}</h2>
+                    <button type="button" class="interface-tree-icon interface-header-add" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" aria-label="{{ I18N('SCRIPT_ADD_FOLDER') }}" hidden>&#43;</button>
+                    <button type="submit" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button>
+                    <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
                 </div>
-                <div class="interface-panel-body"></div>
+                <div class="interface-panel-body">
+                    <label class="interface-setting"><input type="checkbox" name="valkyriesBlessing" checked="{{ userStorage.settingsGet('valkyriesBlessing') === true }}">{{ I18N('VALKYRIES_BLESSING') }}</label>
+                    <label class="interface-setting">{{ I18N('MESSAGE_TTL') }}<input type="number" name="messageTTL" min="0" value="{{ userStorage.settingsGet('messageTTL') ?? 0 }}"></label>
+                    <label class="interface-setting">{{ I18N('MESSAGE_LIMIT') }}<input type="number" name="messageLimit" min="1" value="{{ userStorage.settingsGet('messageLimit') ?? 20 }}"></label>
+                </div>
             </form>
+        </section>
+        <section id="startupSection" class="interface-panel" hidden>
+            <form>
+                <div class="interface-panel-header">
+                    <h2 class="menu__help-title">{{ I18N('MENU_STARTUP') }}</h2>
+                    <button type="button" class="interface-tree-icon interface-header-add" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
+                    <button type="button" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}" onclick="{{ onPanelClose }}">&#10003;</button>
+                    <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
+                </div>
+                <div class="interface-panel-body">
+                    <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-startTree" forEach="node of userStorage.scriptTree" template="pickerNode({ node, tree: 'startTree' })"></ul></details>
+                    <ul id="tree-startTree" class="interface-script-list" forEach="node of userStorage.startTree" template="treeNode({ node, tree: 'startTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
+                </div>
+            </form>
+        </section>
+        <section id="scriptsSection" class="interface-panel" hidden>
+            <form>
+                <div class="interface-panel-header">
+                    <h2 class="menu__help-title">{{ I18N('MENU_SCRIPTS') }}</h2>
+                    <button type="button" class="interface-tree-icon interface-header-add" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
+                    <button type="button" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}" onclick="{{ onPanelClose }}">&#10003;</button>
+                    <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
+                </div>
+                <div class="interface-panel-body">
+                    <ul id="tree-scriptTree" class="interface-script-list" forEach="node of userStorage.scriptTree" template="treeNode({ node, tree: 'scriptTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
+                </div>
+            </form>
+        </section>
+        <section id="autopilotSection" class="interface-panel" hidden>
+            <form>
+                <div class="interface-panel-header">
+                    <h2 class="menu__help-title">{{ I18N('MENU_AUTOPILOT') }}</h2>
+                    <button type="button" class="interface-tree-icon interface-header-add" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
+                    <button type="button" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}" onclick="{{ onAutopilotSave }}">&#10003;</button>
+                    <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
+                </div>
+                <div class="interface-panel-body">
+                    <p>{{ I18N('AUTOPILOT_DESCRIPTION') }}</p>
+                    <label class="interface-setting"><input type="checkbox" name="autopilotEnabled" onchange="{{ onAutopilotChange }}">{{ I18N('AUTOPILOT_ENABLED') }}</label>
+                    <label class="interface-setting">{{ I18N('AUTOPILOT_IDLE_MINUTES') }}<input type="number" name="autopilotIdle" min="5" value="5" oninput="{{ onAutopilotChange }}"></label>
+                    <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-autoTree" forEach="node of userStorage.scriptTree" template="pickerNode({ node, tree: 'autoTree' })"></ul></details>
+                    <ul id="tree-autoTree" class="interface-script-list" forEach="node of userStorage.autoTree" template="treeNode({ node, tree: 'autoTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
+                </div>
+            </form>
+        </section>
+        <section id="scriptSettings" class="interface-panel" hidden>
+    <form onsubmit="{{ onScriptSettingsSave }}">
+        <div class="interface-panel-header">
+            <h2 id="scriptSettingsTitle" class="menu__help-title"></h2>
+            <button type="submit" class="interface-tree-icon interface-confirm" title="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button>
+            <button type="button" class="interface-tree-icon interface-cancel" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onScriptSettingsCancel }}">&#10005;</button>
+        </div>
+        <div id="scriptSettingsFields" class="interface-panel-body" forEach="entry of scriptSettings.entries">
+            <label class="interface-setting" switch="input">
+                <input case="entry.type === 'boolean'" type="checkbox" name="{{ entry.name }}" checked="{{ entry.value }}">
+                <input case="entry.type !== 'boolean'" type="{{ entry.type === 'number' ? 'number' : 'text' }}" name="{{ entry.name }}" min="{{ entry.min }}" step="1" value="{{ entry.type === 'object' ? JSON.stringify(entry.value) : entry.value }}">
+                <span>{{ I18N(entry.label) }}</span>
+            </label>
+        </div>
+    </form>
         </section>
     </div>
 </section>
 <dialog id="interfaceModal" aria-labelledby="interfaceModalTitle">
     <form method="dialog" class="interface-modal-header">
         <h2 id="interfaceModalTitle"></h2>
-        <button type="submit" value="go" title="{{ I18N('SCRIPT_SAVE') }}" aria-label="{{ I18N('SCRIPT_SAVE') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg></button>
-        <button type="submit" value="cancel" title="{{ I18N('MENU_CLOSE') }}" aria-label="{{ I18N('MENU_CLOSE') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <button type="submit" value="go" title="{{ I18N('SCRIPT_SAVE') }}" aria-label="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button>
+        <button type="submit" value="cancel" title="{{ I18N('MENU_CLOSE') }}" aria-label="{{ I18N('MENU_CLOSE') }}">&#10005;</button>
     </form>
     <div class="interface-modal-body">
         <div name="hero-upgrade" hidden>{{ I18N('SCRIPT_UPGRADE_NEEDS_QUEUE') }}</div>
         <div name="hero-skills" class="interface-palette-grid" hidden></div>
         <div name="hero-titan-gift" class="interface-palette-grid" hidden></div>
         <div name="hero-xp" hidden><label class="interface-xp-reserve"><input type="number" min="0" step="1"><span>{{ I18N('SCRIPT_OPTION_RESERVEPOTIONS') }}</span></label><div class="interface-palette-grid"></div></div>
-        <div name="rebooting" hidden><p>{{ I18N('REBOOT_CONFIRM_MESSAGE') }}</p><span data-reboot-countdown></span></div>
+        <div name="rebooting" hidden><p>{{ I18N('REBOOT_CONFIRM_MESSAGE') }}</p><span></span></div>
     </div>
 </dialog>
 <aside id="interfaceLog" hidden aria-label="{{ I18N('MESSAGE_LOG') }}" aria-live="polite"></aside>
@@ -1928,1051 +2312,19 @@
     //#endregion
 
     //#region Interface layout
-
-    const header = await (async () => {
-        let element;
-        while (!(element = document.querySelector('.layout-header')))
-            await new Promise(resolve => setTimeout(resolve, 100));
-        return element;
-    })();
-
-    const logo = header.querySelector('.layout-header__logo-hw');
-
-
-    // Interface button
-    const buttonTemplate = `
-<nav class="layout-nav" id="interfaceNav">
-    <ul class="user-control-list">
-        <li class="user-control-list-item">
-            <button type="button" class="user-control-lang-button">
-                <span class="user-control-lang-button-label">\u23F8\u25B6</span>
-            </button>
-        </li>
-    </ul>
-</nav>
-`;
-    logo.afterTemplate(buttonTemplate,
-        (code, callback) => eval(code));
-
-    // Interface message
-    class MessageLog {
-        constructor(element, ttl = 0, { overwrite = true, limit = Infinity } = {}) {
-            this.element = element;
-            this.entries = new Map();
-            this.overwrite = overwrite;
-            this.limit = limit;
-            this.setTTL(ttl);
-        }
-
-        setTTL(value) {
-            const seconds = Number(value);
-            this.ttl = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
-            if (!this.ttl && this.overwrite) {
-                const entries = [...this.entries.values()];
-                for (const entry of entries.slice(0, -1)) this.remove(entry.id);
-            }
-            for (const entry of this.entries.values()) this.schedule(entry);
-        }
-
-        remove(id) {
-            const entry = this.entries.get(id);
-            if (!entry) return;
-            clearTimeout(entry.timer);
-            entry.element.remove();
-            this.entries.delete(id);
-        }
-
-        clear() {
-            for (const id of this.entries.keys()) this.remove(id);
-        }
-
-        setLimit(value) {
-            this.limit = Math.max(1, Math.floor(Number(value) || 20));
-            while (this.entries.size > this.limit) this.remove(this.entries.keys().next().value);
-        }
-
-        schedule(entry) {
-            clearTimeout(entry.timer);
-            if (this.ttl && !entry.pending)
-                entry.timer = setTimeout(() => this.remove(entry.id), this.ttl * 1000);
-        }
-
-        write(text, { id = Symbol(), pending = false } = {}) {
-            // Countdown updates reuse id with pending: true; the final update clears pending to start TTL.
-            if (!this.ttl && this.overwrite) {
-                for (const previous of this.entries.keys()) {
-                    if (previous !== id) this.remove(previous);
-                }
-            }
-            let entry = this.entries.get(id);
-            if (!entry) {
-                entry = { id, element: document.createElement('div') };
-                this.entries.set(id, entry);
-                this.element.append(entry.element);
-            }
-            entry.element.textContent = text;
-            entry.pending = pending;
-            this.schedule(entry);
-            while (this.entries.size > this.limit) this.remove(this.entries.keys().next().value);
-            return id;
-        }
-    }
-
-    const message = document.createElement('div');
-    message.id = 'interfaceMessage';
-    message.style.cssText = 'flex: 1; height: 0; min-width: 0; position: relative; z-index: 100; overflow: visible; cursor: pointer; color: #f5f5f5; text-shadow: 0 1px 2px #000; overflow-wrap: anywhere';
-    const currentLog = new MessageLog(message, 0, { overwrite: false });
-    currentLog.setLimit(userStorage.get('messageLimit') ?? 20);
-    message.addEventListener('click', () => currentLog.clear());
-    document.querySelector('#interfaceNav').before(message);
-
-    const sidebar = document.querySelector('.sidebar');
-
-    sidebar.afterTemplate(
-        menuTemplate,
-        (code, callback) => eval(code)
-    );
-    const interfaceModal = document.getElementById('interfaceModal');
-    const openModal = (title, name, timing = 0) => {
-        if (interfaceModal.open) throw new Error('Modal is already open');
-        if (!Number.isFinite(timing)) throw new TypeError('Modal timing must be a number of seconds');
-        interfaceModal.querySelector('#interfaceModalTitle').textContent = title;
-        for (const child of interfaceModal.querySelector('.interface-modal-body').children)
-            child.hidden = child.getAttribute('name') !== name;
-        interfaceModal.returnValue = '';
-        interfaceModal.showModal();
-        return new Promise(resolve => {
-            const timer = timing === 0 ? null : setTimeout(() => {
-                interfaceModal.querySelector(`button[value="${timing > 0 ? 'go' : 'cancel'}"]`).click();
-            }, Math.abs(timing) * 1000);
-            interfaceModal.addEventListener('close', () => {
-                clearTimeout(timer);
-                resolve(interfaceModal.returnValue === 'go');
-            }, { once: true });
-        });
-    };
-    const languageSelector = document.getElementById('interfaceLanguage');
-    languageSelector.value = i18n.language;
-    languageSelector.addEventListener('change', () => {
-        if (languageSelector.value !== '__reload') userStorage.set('language', languageSelector.value);
-        location.reload();
-    });
-    class CompactExecutionLog {
-        constructor(storage, limit = 131072, recordLimit = 32768, retention = 48 * 60 * 60 * 1000) {
-            Object.assign(this, { storage, limit, recordLimit, retention });
-            this.pending = new Map();
-            try {
-                const saved = JSON.parse(storage.get('executionLog:v1') ?? '[]');
-                this.entries = Array.isArray(saved) ? saved.filter(row => Array.isArray(row) && row.length === 4 &&
-                    typeof row[0] === 'string' && typeof row[1] === 'number' && typeof row[2] === 'string' &&
-                    Array.isArray(row[3]) && row[3].every(event => Array.isArray(event) && event.length === 4 &&
-                        typeof event[0] === 'string' && Array.isArray(event[1]) && event[1].every(bucket => Array.isArray(bucket) && bucket.length === 2 && Number.isSafeInteger(bucket[0]) && Number.isSafeInteger(bucket[1]) && bucket[1] > 0) &&
-                        typeof event[2] === 'number' && typeof event[3] === 'string')) : [];
-            } catch { this.entries = []; }
-            this.trim();
-        }
-        trim() {
-            const cutoff = Date.now() - this.retention;
-            const cutoffHour = Math.floor(cutoff / 3600000);
-            for (const row of this.entries) {
-                for (const event of row[3]) event[1] = event[1].filter(bucket => bucket[0] >= cutoffHour);
-                row[3] = row[3].filter(event => event[1].length);
-            }
-            this.entries = this.entries.filter(row => row[3].length || row[1] >= cutoff);
-            for (const row of this.entries)
-                while (JSON.stringify(row[3]).length > this.recordLimit && row[3].length > 1) row[3].shift();
-            let serialized = JSON.stringify(this.entries);
-            while (serialized.length > this.limit && this.entries.length > 1) {
-                this.entries.shift(); serialized = JSON.stringify(this.entries);
-            }
-            while (serialized.length > this.limit && this.entries.length && this.entries[0][3].length) {
-                this.entries[0][3].shift(); serialized = JSON.stringify(this.entries);
-            }
-            return serialized;
-        }
-        persist() {
-            try { this.storage.set('executionLog:v1', this.trim()); }
-            catch (error) { console.warn('Unable to save execution log:', error); }
-            this.onChange?.();
-        }
-        clear() { this.entries = []; this.pending.clear(); this.persist(); }
-        start(section, name) {
-            this.trim();
-            let row = this.entries.find(item => item[0] === section);
-            if (!row) { row = [section, Date.now(), String(name).slice(0, 128), []]; this.entries.push(row); }
-            else { row[1] = Date.now(); row[2] = String(name).slice(0, 128); }
-            for (const [id, state] of this.pending) if (state.section === section) this.pending.delete(id);
-            this.persist();
-        }
-        write(section, key, text, { id, pending = false } = {}) {
-            this.trim();
-            let row = this.entries.find(item => item[0] === section);
-            if (!row) { this.start(section, section); row = this.entries.find(item => item[0] === section); }
-            const now = Date.now(), raw = String(text), value = raw.length > 24000 ? `${raw.slice(0, 24000)}\n[truncated]` : raw, eventKey = String(key).slice(0, 512);
-            let event = row[3].find(item => item[0] === eventKey);
-            const prior = id !== undefined ? this.pending.get(id) : null;
-            const isNew = !event;
-            if (isNew) { event = [eventKey, [], now, value]; row[3].push(event); }
-            if (isNew || !prior || prior.section !== section || prior.key !== eventKey) {
-                const hour = Math.floor(now / 3600000);
-                let bucket = event[1].find(item => item[0] === hour);
-                if (!bucket) { bucket = [hour, 0]; event[1].push(bucket); }
-                bucket[1]++;
-            }
-            event[2] = now; event[3] = value;
-            if (id !== undefined) {
-                if (pending) this.pending.set(id, {section, key: eventKey});
-                else this.pending.delete(id);
-            }
-            row[1] = now;
-            row[3].splice(row[3].indexOf(event), 1); row[3].push(event);
-            this.entries.splice(this.entries.indexOf(row), 1); this.entries.push(row);
-            this.persist();
-        }
-        text() {
-            this.trim();
-            const stamp = time => { const date = new Date(time), pad = n => String(n).padStart(2, '0'); return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}  ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`; };
-            return this.entries.map(([, time, name, events]) => `${name} (${stamp(time)})\n  ${events.map(([, buckets, eventTime, text]) => { const count = buckets.reduce((sum, bucket) => sum + bucket[1], 0); const message = text === I18N('SCRIPT_CHECKED_NO_ACTION') ? I18N('SCRIPT_DAILY_SKIPPED') : text; return `${stamp(eventTime)} ${message}${count > 1 ? ` ×${count}` : ''}`; }).join('\n  ')}`).join('\n\n');
-        }
-        static diagnostic(value, limit = 10000) {
-            const seen = new WeakSet();
-            try {
-                const json = JSON.stringify(value, (key, item) => {
-                    if (item && typeof item === 'object') {
-                        if (seen.has(item)) return '[circular]';
-                        seen.add(item);
-                    }
-                    return item;
-                }, 2);
-                if (json === undefined) return 'null';
-                return json.length > limit ? `${json.slice(0, limit)}\n[truncated]` : json;
-            } catch { return '[unserializable]'; }
-        }
-    }
-    const interfaceSidebar = document.getElementById('interfaceSidebar');
-    const panel = document.getElementById('interfacePanel');
-    const panelForm = document.getElementById('interfacePanelForm');
-    const panelTitle = panel.querySelector('h2');
-    const panelBody = panel.querySelector('.interface-panel-body');
-    const mainMenu = interfaceSidebar.querySelector('.interface-menu-actions');
-    const executionLog = new CompactExecutionLog(userStorage);
-    const logSave = mainMenu.querySelector('[data-interface-log-save]');
-    const logClear = mainMenu.querySelector('[data-interface-log-clear]');
-    const updateLogButtons = () => {
-        const empty = !executionLog.entries.some(row => row[3].length);
-        logSave.disabled = empty;
-        logClear.disabled = empty;
-    };
-    executionLog.onChange = updateLogButtons;
-    updateLogButtons();
-    const headerAdd = panel.querySelector('[data-interface-add-folder]');
-    let headerAddAction = null;
-    headerAdd.addEventListener('click', () => headerAddAction?.());
-    logSave.addEventListener('click', () => {
-        const blob = new Blob(['\uFEFF', executionLog.text()], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        const nickname = String(memoryStorage.memoryStorage.user?.info?.name || memoryStorage.memoryStorage.user?.info?.id || 'account')
-            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'account';
-        link.href = url; link.download = `${nickname}-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
-        link.click();
-        executionLog.clear();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
-    logClear.addEventListener('click', () => executionLog.clear());
-    const logElement = document.getElementById('interfaceLog');
-    const messageLog = new MessageLog(logElement, userStorage.get('messageTTL') ?? 0);
-    const scriptText = value => i18n.translations[value] || value;
-    const scriptReports = new Map();
-    const logProgress = new Map();
-    let savePanel;
-    let cancelPanel;
-    let sequenceRunning = false;
-    let sequenceView = false;
-    let pilot;
-    const syncOverlay = document.querySelector('.sidebar__overlay');
-    let rebootPromptPending = false;
-    automation.onRequiresReload = () => {
-        rebootPromptPending = true;
-    };
-    const showRebootPrompt = async (requested = false, countdownValue = null) => {
-        if (!requested && (!rebootPromptPending || automation.running || sequenceRunning)) return false;
-        if (interfaceModal.open) {
-            await new Promise(resolve => interfaceModal.addEventListener('close', resolve, { once: true }));
-            return showRebootPrompt(requested, countdownValue);
-        }
-        rebootPromptPending = false;
-        const saved = Number(countdownValue ?? automation.settings('RESTART').rebootCountdown);
-        const seconds = Number.isSafeInteger(saved) && saved >= 0 ? saved : 10;
-        const countdown = interfaceModal.querySelector('[data-reboot-countdown]');
-        const deadline = Date.now() + seconds * 1000;
-        const update = () => { countdown.textContent = seconds ? String(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))) : ''; };
-        update();
-        const interval = seconds ? setInterval(update, 250) : null;
-        const accepted = await openModal(I18N('NAV_RESTART'), 'rebooting', seconds);
-        clearInterval(interval);
-        if (accepted) location.reload();
-        else {
-            automation.requiresReload = false;
-            interfaceSidebar.classList.add('sidebar_open');
-            syncOverlay?.classList.add('sidebar__overlay_show');
-        }
-        return accepted;
-    };
-    automation.confirmRestart = countdown => showRebootPrompt(true, countdown);
-    const returnToMenu = () => {
-        panel.hidden = true;
-        mainMenu.hidden = false;
-        logElement.hidden = true;
-        interfaceSidebar.classList.remove('interface-section-open');
-        panelBody.replaceChildren();
-        savePanel = cancelPanel = null;
-        sequenceView = false;
-    };
-    const closeMenu = () => {
-        returnToMenu();
-        interfaceSidebar.classList.remove('sidebar_open');
-        syncOverlay?.classList.remove('sidebar__overlay_show');
-    };
-    const openPanel = (title, scripts = false) => {
-        mainMenu.hidden = true;
-        panel.hidden = false;
-        panelTitle.textContent = title;
-        panelBody.replaceChildren();
-        interfaceSidebar.classList.add('interface-section-open');
-        logElement.hidden = !scripts;
-        headerAdd.hidden = true; headerAddAction = null;
-        savePanel = cancelPanel = returnToMenu;
-        sequenceView = false;
-        panel.querySelector('.interface-confirm').disabled = false;
-        panel.querySelector('.interface-confirm').setAttribute('aria-label', I18N('SCRIPT_SAVE'));
-        panel.querySelector('.interface-confirm').title = I18N('SCRIPT_SAVE');
-        panel.querySelector('.interface-confirm').classList.remove('interface-header-run');
-        panel.querySelector('.interface-confirm').innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg>';
-    };
-    panelForm.addEventListener('submit', event => {
-        event.preventDefault();
-        savePanel?.();
-    });
-    panel.querySelector('.interface-cancel').addEventListener('click', () => cancelPanel?.());
-    document.querySelector('#interfaceNav button').addEventListener('click', () => {
-        interfaceSidebar.classList.add('sidebar_open');
-        document.querySelector('.sidebar__overlay')?.classList.add('sidebar__overlay_show');
-    });
-    document.querySelector('.sidebar__overlay')?.addEventListener('click', closeMenu);
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && interfaceSidebar.classList.contains('sidebar_open')) closeMenu();
-    });
-    const refreshRunButtons = () => {
-        if (sequenceView) panel.querySelector('.interface-confirm').disabled = sequenceRunning || Boolean(automation.running);
-        for (const button of panelBody.querySelectorAll('[data-interface-run]')) {
-            const active = automation.running?.section === button.dataset.interfaceRun;
-            const label = I18N(active ? 'SCRIPT_STOP' : 'SCRIPT_RUN_CONFIGURED');
-            button.title = label; button.setAttribute('aria-label', label);
-            button.innerHTML = active ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>';
-            button.disabled = Boolean(automation.running && (!active || automation.running.stopped)) || sequenceRunning && !active;
-        }
-    };
-    const reportScript = (section, key, detail, options = {}) => {
-        const text = `${scriptText(key)}${detail == null ? '' : `: ${typeof detail === 'string' && detail.startsWith('SCRIPT_') ? scriptText(detail) : detail}`}`;
-        scriptReports.set(section, text);
-        for (const status of panelBody.querySelectorAll(`[data-interface-status="${section}"]`)) status.textContent = ` (${text})`;
-        const entry = { ...options, id: options.id ?? Symbol() };
-        const isError = /FAILED|ERROR/.test(key);
-        const final = options.final === true || ['SCRIPT_DONE', 'SCRIPT_STOPPED', 'SCRIPT_NOTHING_TO_COLLECT', 'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED', 'SCRIPT_DAILY_BONUS_COLLECTED'].includes(key);
-        if (isError || final) {
-            const progress = logProgress.get(section);
-            const noAction = automation.lastResult?.changed === false && ['SCRIPT_DONE', 'SCRIPT_NOTHING_TO_COLLECT', 'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED'].includes(key);
-            const summary = [...(progress?.results?.values() || [])].join('; ');
-            const result = noAction && !summary ? I18N('SCRIPT_DAILY_SKIPPED') : key === 'SCRIPT_DONE' || key === 'SCRIPT_RESTART_SKIPPED' || key === 'SCRIPT_NOTHING_TO_COLLECT' && automation.lastResult?.changed ? summary || progress?.last || text : text;
-            const diagnostic = options.error ? [options.error.rpcMethod && `RPC: ${options.error.rpcMethod}`,
-                options.error.rpcErrorName && `RPC error: ${options.error.rpcErrorName}`,
-                options.error.httpStatus && `HTTP: ${options.error.httpStatus}`,
-                options.error.rpcRequest && `Request: ${CompactExecutionLog.diagnostic(options.error.rpcRequest)}`,
-                Object.prototype.hasOwnProperty.call(options.error, 'rpcResponse') && `Response: ${CompactExecutionLog.diagnostic(options.error.rpcResponse)}`,
-                options.error.stack].filter(Boolean).join('\n') : '';
-            const record = diagnostic ? `${result}\n${diagnostic}` : result;
-            currentLog.write(`${I18N(`NAV_${section}`)}: ${result}`, entry);
-            messageLog.write(`${I18N(`NAV_${section}`)}: ${record}`, entry);
-            const errorKey = isError ? `${key}:${detail ?? ''}:${options.error?.rpcRequest ? CompactExecutionLog.diagnostic(options.error.rpcRequest, 300) : ''}` : `${key}:${result}`;
-            executionLog.write(section, errorKey, record, entry);
-        } else if (key !== 'SCRIPT_RUNNING' && !options.pending) {
-            const progress = logProgress.get(section) || { last: '', results: new Map() };
-            progress.last = text;
-            if (/COLLECTED|SENT|OPENED|RAIDED|CHEST|BOUGHT|UPGRADED|EXCHANGE_COINS|_DONE|GIFT_AMOUNT|GIFT_COLLECTED|RESTART_BLOCKED/.test(key)) progress.results.set(key, text);
-            logProgress.set(section, progress);
-        }
-    };
-    const settingInput = (label, type, value, min = 0) => {
-        const wrapper = document.createElement('label');
-        wrapper.className = 'interface-setting';
-        const input = document.createElement('input');
-        input.type = type;
-        if (type === 'checkbox') input.checked = value;
-        else { input.min = String(min); input.step = '1'; input.required = type === 'number'; input.value = String(value); }
-        wrapper.append(input, label);
-        panelBody.append(wrapper);
-        return input;
-    };
-    const paletteData = new Map(), paletteImages = new Map();
-    let refreshHeroPalette = false;
-    const paletteUnits = kind => {
-        const collection = paletteData.get(kind);
-        return collection ? Object.values(collection) : [];
-    };
-    const paletteKinds = [['hero', interfaceHeroes], ['titan', interfaceTitans], ['pet', interfacePets]];
-    const paletteIdle = () => Boolean(gameApi.headers && theGame.lib && !automation.running && !pilot?.running &&
-        !pilot?.state?.pending && !automation.timers?.running);
-    const preparePalettes = async () => {
-        if (!paletteIdle()) { setTimeout(preparePalettes, 2000); return; }
-        try {
-            for (const [kind, collection] of paletteKinds) {
-                if (!paletteIdle()) break;
-                if (!paletteData.has(kind) || kind === 'hero' && refreshHeroPalette) {
-                    try {
-                        await collection.refresh({ api: automation.api, assets: gameAssets });
-                        paletteData.set(kind, collection);
-                        if (kind === 'hero') refreshHeroPalette = false;
-                    } catch (error) { console.warn('Unable to load unit collection:', kind, error); }
-                }
-                await new Promise(resolve => setTimeout(resolve, 250));
-            }
-            for (const [kind] of paletteKinds) {
-                if (!paletteIdle()) break;
-                for (const unit of paletteUnits(kind)) {
-                    if (!paletteIdle()) break;
-                    const key = `${kind}:${unit.id}`;
-                    if (!paletteImages.has(key)) {
-                        try { paletteImages.set(key, await unit.getImageUrl()); }
-                        catch { paletteImages.set(key, ''); }
-                    }
-                    await new Promise(resolve => setTimeout(resolve, 20));
-                }
-            }
-        } catch (error) { console.warn('Unable to prepare unit palettes', error); }
-        if (refreshHeroPalette || paletteKinds.some(([kind]) => !paletteData.has(kind) || paletteUnits(kind).some(unit => !paletteImages.has(`${kind}:${unit.id}`))))
-            setTimeout(preparePalettes, 5000);
-        else setTimeout(() => { refreshHeroPalette = true; paletteData.delete('titan'); paletteData.delete('pet'); void preparePalettes(); }, 300000);
-    };
-    setTimeout(preparePalettes, 2000);
-    const heroSkillsPalette = () => {
-        if (!paletteData.has('hero')) throw new Error('SCRIPT_LIBRARY_NOT_READY');
-        return new InterfaceUnitPalette(interfaceHeroes, 'heroSkills:order');
-    };
-    automation.heroSkillOrder = () => {
-        const palette = heroSkillsPalette();
-        const known = new Set(palette);
-        return [...palette.filter(id => interfaceHeroes[id]), ...Object.values(interfaceHeroes).filter(hero => !known.has(hero.id)).map(hero => hero.id)];
-    };
-    automation.heroTitanGiftOrder = () => {
-        if (!paletteData.has('hero')) throw new Error('SCRIPT_LIBRARY_NOT_READY');
-        const palette = new InterfaceUnitPalette(interfaceHeroes, 'heroTitanGift:order');
-        const known = new Set(palette);
-        return [...palette.filter(id => interfaceHeroes[id]), ...Object.values(interfaceHeroes).filter(hero => !known.has(hero.id)).map(hero => hero.id)];
-    };
-    const paletteTemplate = `<div class="interface-palette-loop" forEach="card of cards"><div class="interface-palette-item" draggable="true" data-unit-id="{{ card.id }}">
-        <img src="{{ card.image }}" alt="{{ card.name }}" title="{{ card.name }}">
-        <div class="interface-palette-loop" forEach="group of card.groups"><div class="interface-palette-overlay" style="{{ group.style }}">
-            <div class="interface-palette-loop" forEach="entry of group.entries"><div class="interface-palette-overlay-entry" data-kind="{{ entry.kind }}" data-key="{{ entry.key }}">
-                <span data-property>{{ entry.value }}</span><input data-control type="{{ entry.type }}">
-            </div></div>
-        </div></div>
-    </div></div>`;
-    const renderHeroPalette = (grid, palette, include, extraGroups = () => []) => {
-        const controlsKey = `${palette.savekey}:controls`;
-        const readControls = () => {
-            try { const value = JSON.parse(userStorage.get(controlsKey) || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
-            catch { return {}; }
-        };
-        let dragged = null;
-        const render = () => {
-            const controls = readControls();
-            const cards = palette.flatMap(id => {
-                const hero = interfaceHeroes[id];
-                if (!hero || !include(hero)) return [];
-                const groups = Object.entries(palette.overlays).filter(([, entries]) => entries.length).map(([position, entries]) => ({
-                    style: Object.entries({ position: 'absolute', display: 'flex', ...InterfaceUnitPalette.overlayPositions[position] })
-                        .map(([key, value]) => `${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}:${value}`).join(';'),
-                    entries: entries.map(entry => ({ ...entry, value: hero.properties[entry.key] ?? '', type: entry.kind === 'toggle' ? 'checkbox' : 'number' }))
-                }));
-                groups.push(...extraGroups(hero));
-                return [{ id, name: String(hero.properties.name ?? id), image: paletteImages.get(`hero:${id}`) || '', groups }];
-            });
-            grid.replaceChildren();
-            grid.appendTemplate(paletteTemplate, (code, callback) => eval(code));
-            for (const item of grid.querySelectorAll('.interface-palette-item')) {
-                const id = Number(item.dataset.unitId);
-                for (const entry of item.querySelectorAll('.interface-palette-overlay-entry')) {
-                    const { kind, key } = entry.dataset, label = entry.querySelector('[data-property]'), input = entry.querySelector('[data-control]');
-                    if (key === 'gift') input.title = I18N('NAV_HERO_TITAN_GIFT');
-                    label.hidden = kind !== 'property' && kind !== 'skill'; input.hidden = kind === 'property';
-                    if (kind === 'property') continue;
-                    if (kind === 'limit') { input.min = '0'; input.step = '1'; input.value = controls[id]?.[key] ?? 0; }
-                    else input.checked = kind === 'skill' ? controls[id]?.[key] !== false : controls[id]?.[key] === true;
-                    input.addEventListener('pointerdown', event => event.stopPropagation());
-                    input.addEventListener('dragstart', event => event.stopPropagation());
-                    input.addEventListener('change', () => {
-                        if (kind === 'limit' && (!Number.isSafeInteger(Number(input.value)) || Number(input.value) < 0)) return;
-                        const current = readControls();
-                        (current[id] ??= {})[key] = kind === 'limit' ? Number(input.value) : input.checked;
-                        userStorage.set(controlsKey, JSON.stringify(current));
-                    });
-                }
-                item.addEventListener('dragstart', event => { if (event.target.closest('input')) { event.preventDefault(); return; } dragged = id; event.dataTransfer.setData('text/plain', String(id)); });
-                item.addEventListener('dragover', event => { if (dragged !== null) event.preventDefault(); });
-                item.addEventListener('drop', event => {
-                    event.preventDefault(); const from = palette.indexOf(dragged);
-                    if (from < 0 || dragged === id) return;
-                    palette.splice(from, 1); palette.splice(palette.indexOf(id), 0, dragged);
-                    userStorage.set(palette.savekey, JSON.stringify([...palette]));
-                    dragged = null; render();
-                });
-                item.addEventListener('dragend', () => { dragged = null; });
-            }
-        };
-        render();
-    };
-    let restartDraft = null, restartReference = null, restartReturnKind = null;
-    const showScriptSettings = (section, reference = null, kind = null) => {
-        if (section === 'HERO_XP') {
-            if (!paletteData.has('hero')) { currentLog.write(I18N('SCRIPT_LIBRARY_NOT_READY')); return; }
-            const palette = new InterfaceUnitPalette(interfaceHeroes, 'heroXp:order');
-            palette.overlay('nw', 'level').limit('se', 'levelLimit');
-            const known = new Set(palette);
-            for (const hero of Object.values(interfaceHeroes)) if (!known.has(hero.id)) palette.push(hero.id);
-            const content = interfaceModal.querySelector('[name="hero-xp"]');
-            const grid = content.querySelector('.interface-palette-grid');
-            const reserve = content.querySelector('.interface-xp-reserve input');
-            reserve.value = reference?.settings?.reservePotions ?? automation.settings('HERO_XP').reservePotions;
-            reserve.onchange = () => {
-                const value = Number(reserve.value);
-                if (!Number.isSafeInteger(value) || value < 0) return;
-                if (reference) references.update(kind, reference.id, { reservePotions: value });
-                else automation.save('HERO_XP', { reservePotions: value });
-            };
-            renderHeroPalette(grid, palette, hero => {
-                const teamLevel = Number(memoryStorage.memoryStorage.user.info?.level);
-                const level = Number(hero.properties.level);
-                return !(Number.isFinite(level) && Number.isFinite(teamLevel) && teamLevel > 0 && level >= teamLevel);
-            });
-            void openModal(I18N('NAV_HERO_XP'), 'hero-xp');
-            return;
-        }
-        if (section === 'RESTART') {
-            restartDraft = reference ? { ...automation.settings(section), ...reference.settings } : { ...automation.settings(section) };
-            restartReference = reference;
-            restartReturnKind = kind;
-            showSection('restart');
-            return;
-        }
-        if (section === 'HERO_SKILLS') {
-            if (!paletteData.has('hero')) { currentLog.write(I18N('SCRIPT_LIBRARY_NOT_READY')); return; }
-            const palette = heroSkillsPalette();
-            const known = new Set(palette);
-            for (const hero of Object.values(interfaceHeroes)) if (!known.has(hero.id)) palette.push(hero.id);
-            const grid = interfaceModal.querySelector('[name="hero-skills"]');
-            renderHeroPalette(grid, palette, hero => {
-                const properties = hero.properties;
-                return !properties.skills || !Number.isFinite(Number(properties.level)) ||
-                    Object.entries(properties.skills).some(([skillId, level]) => {
-                        const tier = Number(theGame.lib?.skill?.[skillId]?.tier);
-                        return Number.isInteger(tier) && tier >= 1 && tier <= 4 &&
-                            Number(properties.color) >= [1, 2, 4, 7][tier - 1] && Number(level) < Math.max(0, Number(properties.level) - [0, 0, 20, 40][tier - 1]);
-                    });
-            }, hero => [{
-                style: 'position:absolute;display:flex;top:0;right:0;flex-direction:column',
-                entries: Object.entries(hero.properties.skills ?? {})
-                    .map(([id, level]) => ({ id, level, tier: Number(theGame.lib?.skill?.[id]?.tier) }))
-                    .filter(skill => Number.isInteger(skill.tier) && skill.tier >= 1 && skill.tier <= 4)
-                    .sort((a, b) => a.tier - b.tier)
-                    .map(skill => ({ kind: 'skill', key: `skill:${skill.id}`,
-                        value: Number(skill.level) < Math.max(0, Number(hero.properties.level) - [0, 0, 20, 40][skill.tier - 1]) ? `${Math.max(0, Number(hero.properties.level) - [0, 0, 20, 40][skill.tier - 1])}/${skill.level}` : skill.level,
-                        type: 'checkbox' }))
-            }]);
-            void openModal(I18N('NAV_HERO_SKILLS'), 'hero-skills');
-            return;
-        }
-        if (section === 'HERO_TITAN_GIFT') {
-            if (!paletteData.has('hero')) { currentLog.write(I18N('SCRIPT_LIBRARY_NOT_READY')); return; }
-            const palette = new InterfaceUnitPalette(interfaceHeroes, 'heroTitanGift:order');
-            const known = new Set(palette);
-            for (const hero of Object.values(interfaceHeroes)) if (!known.has(hero.id)) palette.push(hero.id);
-            const grid = interfaceModal.querySelector('[name="hero-titan-gift"]');
-            renderHeroPalette(grid, palette, hero => Number(hero.properties.titanGiftLevel) < 30, hero => [{
-                style: 'position:absolute;display:flex;top:0;right:0;flex-direction:column',
-                entries: [{ kind: 'skill', key: 'gift', value: `${Number(hero.properties.titanGiftLevel)}/30`, type: 'checkbox' }]
-            }]);
-            void openModal(I18N('NAV_HERO_TITAN_GIFT'), 'hero-titan-gift');
-            return;
-        }
-        openPanel(`${I18N(`NAV_${section}`)} — ${I18N('SCRIPT_CONFIGURE')}`, true);
-        const settings = reference ? { ...automation.settings(section), ...reference.settings } : automation.settings(section);
-        const inputs = {};
-        for (const [name, initial] of Object.entries(automation.definitions[section].fields))
-            inputs[name] = settingInput(I18N(section === 'CLAN_DUNGEON' && name === 'avoidDeaths' ? 'SETTING_DUNGEON_AVOID_DEATHS' : section === 'RESTART' && name === 'rebootCountdown' ? 'REBOOT_COUNTDOWN' : section === 'BOSS' && name === 'battles' ? 'SCRIPT_OPTION_OUTLANDBATTLES'
-                : section === 'HERO_SKILLS' && name === 'reserveGold' ? 'SCRIPT_OPTION_SKILLSRESERVEGOLD' : `SCRIPT_OPTION_${name.toUpperCase()}`),
-                typeof initial === 'number' ? 'number' : typeof initial === 'string' ? 'text' : 'checkbox', typeof initial === 'boolean' ? settings[name] === true : settings[name], section === 'RESTART' || section === 'HERO_UPGRADE' || section === 'HERO_SKILLS' || section === 'ITEM_EXCHANGE' || section === 'ENERGY_BOXES' || section === 'TITAN_ARENA' || section === 'ADVENTURE' || section === 'ADVENTURE_SOLO' || name === 'limit' ? 0 : 1);
-        const choiceInputs = [];
-        let choicesReady = section !== 'INVENTORY_BOXES';
-        if (section === 'INVENTORY_BOXES') {
-            const container = document.createElement('div');
-            const heading = document.createElement('h3');
-            heading.textContent = I18N('SCRIPT_INVENTORY_CHOICE_TITLE');
-            const note = document.createElement('p');
-            note.textContent = I18N('SCRIPT_INVENTORY_CHOICE_HINT');
-            container.append(heading, note);
-            panelBody.append(container);
-            const stored = settings.choiceRatios ?? {};
-            try {
-                const boxes = InterfaceAutomation.inventoryBoxes(theGame.lib).filter(box => box.choice && box.choices);
-                for (const box of boxes) {
-                    const row = document.createElement('label'); row.style.display = 'block';
-                    const key = box.definition.nameLocaleId;
-                    const translated = key && typeof theGame.classes.Translate?.translate === 'function' ? theGame.classes.Translate.translate(key) : null;
-                    const title = translated && translated !== key ? translated : box.definition.label || box.id;
-                    const input = document.createElement('input'); input.type = 'text'; input.value = stored[box.id] ?? '';
-                    input.placeholder = '1/1'; input.style.width = '9em';
-                    row.append(document.createTextNode(`${title} (${box.choices.length}): `), input);
-                    const descriptions = box.choices.map(reward => Object.entries(reward).flatMap(([type, value]) =>
-                        value && typeof value === 'object' ? Object.entries(value).map(([id, quantity]) => {
-                            const item = theGame.lib?.inventoryItem?.[type]?.[id] ?? theGame.lib?.[type]?.[id];
-                            return `${item?.label ?? `${type} ${id}`}: ${quantity}`;
-                        }) : [`${type}: ${value}`]).join(', '));
-                    const details = document.createElement('small'); details.style.display = 'block';
-                    details.textContent = descriptions.join(' / '); row.append(details);
-                    choiceInputs.push({ box, input }); container.append(row);
-                }
-                if (!boxes.length) { const empty = document.createElement('p'); empty.textContent = I18N('SCRIPT_INVENTORY_CHOICE_EMPTY'); container.append(empty); }
-                choicesReady = true;
-            } catch (error) { note.textContent = `${I18N('SCRIPT_FAILED')}: ${scriptText(error.message)}`; }
-        }
-        if (section !== 'INVENTORY_BOXES' && !Object.keys(inputs).length) { const note = document.createElement('p'); note.textContent = I18N('SCRIPT_NO_SETTINGS'); panelBody.append(note); }
-        if (section === 'HERO_UPGRADE') {
-            const note = document.createElement('p');
-            note.textContent = I18N('SCRIPT_UPGRADE_STAGE');
-            panelBody.append(note);
-        }
-        savePanel = () => {
-            if (section === 'HERO_UPGRADE' && Object.values(inputs).some(input =>
-                !Number.isSafeInteger(Number(input.value)) || Number(input.value) < 0)) return;
-            const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) =>
-                [name, input.type === 'number' ? Number(input.value) : input.type === 'checkbox' ? input.checked : input.value]));
-            if (section === 'INVENTORY_BOXES') {
-                if (!choicesReady) return;
-                values.choiceRatios = {};
-                for (const { box, input } of choiceInputs) {
-                    try { InterfaceAutomation.allocateInventoryChoices(0, input.value, box.choices.length); }
-                    catch { input.setCustomValidity(I18N('SCRIPT_INVENTORY_CHOICE_INVALID')); input.reportValidity(); input.setCustomValidity(''); return; }
-                    if (input.value.trim()) values.choiceRatios[box.id] = input.value;
-                }
-            }
-            if (section === 'HERO_SKILLS') {
-                const id = reference ? `hero-skills:${kind}:${reference.id}` : 'hero-skills:manual';
-                const minutes = Number(values.repeatMinutes);
-                if (!Number.isSafeInteger(minutes) || minutes < 0 || !Number.isSafeInteger(Number(values.maxUpgrades)) || Number(values.maxUpgrades) < 1 || Number(values.maxUpgrades) > 100 ||
-                    !Number.isSafeInteger(Number(values.reserveGold)) || Number(values.reserveGold) < 0 || !Number.isSafeInteger(Number(values.targetSkillLevel)) || Number(values.targetSkillLevel) < 0) return;
-                if (reference) references.update(kind, reference.id, values); else automation.save(section, values);
-                if (minutes > 0 && values.heroIds) automation.timers.register({ id, section, settings: values, at: Date.now() + minutes * 60000, intervalMs: minutes * 60000, enabled: !reference || references.active(kind).some(item => item.id === reference.id) });
-                else automation.timers.remove(id);
-            } else if (reference) references.update(kind, reference.id, values); else automation.save(section, values);
-            showSection(kind || 'scripts');
-        };
-        cancelPanel = () => showSection(kind || 'scripts');
-    };
-    const runScript = async (section, button, status, inSequence = false, overrideSettings = null) => {
-        if (automation.running || sequenceRunning && !inSequence) {
-            if (status) status.textContent = I18N('SCRIPT_ALREADY_RUNNING');
-            return false;
-        }
-        if (section === 'HERO_UPGRADE' &&
-            !await openModal(I18N(`NAV_${section}`), 'hero-upgrade')) return false;
-        if (section === 'HERO_SKILLS' && !paletteData.has('hero')) {
-            try {
-                await interfaceHeroes.refresh({ api: automation.api, assets: gameAssets });
-                paletteData.set('hero', interfaceHeroes);
-                refreshHeroPalette = false;
-            } catch (error) {
-                console.error('Unable to load hero collection:', error);
-                reportScript(section, 'SCRIPT_FAILED', scriptText(error.message), { error, final: true });
-                return false;
-            }
-        }
-        currentLog.clear();
-        logProgress.delete(section);
-        executionLog.start(section, I18N(`NAV_${section}`));
-        const executedSettings = pilot.fingerprint(section);
-        let stopped = false;
-        const report = (key, detail, options) => {
-            if (key === 'SCRIPT_STOPPED') stopped = true;
-            reportScript(section, key, detail, options);
-        };
-        report('SCRIPT_RUNNING');
-        try {
-            const execution = automation.run(section, report, overrideSettings);
-            refreshRunButtons();
-            await execution;
-            const completed = !stopped && automation.lastResult?.completed !== false;
-            if (section === 'HERO_SKILLS' && completed)
-                automation.timers.register({ id: 'hero-skills', section, at: Date.now() + 3000000, intervalMs: 3000000 });
-            if (completed && !inSequence) pilot.checkpoint(section, executedSettings);
-            return completed;
-        } catch (error) {
-            console.error('Automation failed:', section, error);
-            report('SCRIPT_FAILED', scriptText(error.message), { error });
-            return false;
-        } finally { refreshRunButtons(); if (!inSequence) void showRebootPrompt(); }
-    };
-    const menuTree = automation.menuTree = new InterfaceMenuTree(automation, userStorage, menuSections, gameNavigationSections);
-    const references = new InterfaceScriptReferences(automation, userStorage);
-    automation.isRestartCritical = section => references.entries('restart').some(entry => entry.section === section);
-    let sessionReloadTimer;
-    const sessionStartedAt = performance.now();
-    const scheduleSessionReload = () => {
-        clearTimeout(sessionReloadTimer);
-        const hours = Number(automation.settings('RESTART').sessionReloadHours);
-        if (!Number.isInteger(hours) || hours < 1 || hours > 5) return;
-        const remaining = hours * 60 * 60 * 1000 - (performance.now() - sessionStartedAt);
-        sessionReloadTimer = setTimeout(() => location.reload(), Math.max(0, remaining));
-    };
-    scheduleSessionReload();
-    pilot = new InterfaceAutopilot(automation, userStorage, {
-        execute: entry => typeof entry === 'object' ? runScript(entry.section, null, null, true, entry.settings) : runScript(entry, null, null, true),
-        sections: () => references.scheduled('autopilot'),
-        ready: () => Boolean(gameApi.headers && theGame.lib),
-        userInfo: () => memoryStorage.memoryStorage.user.info,
-        changed: () => {
-            sequenceRunning = pilot.running;
-            refreshRunButtons();
-            if (!sequenceRunning) void showRebootPrompt();
-        }
-    });
-    automation.timers = new InterfaceTimerRegistry(userStorage, {
-        execute: async item => {
-            if (!automation.definitions[item.section] || automation.definitions[item.section].endsSequence) return false;
-            const completed = await runScript(item.section, null, null, true, item.settings);
-            if (!completed && item.section === 'HERO_SKILLS' && automation.lastError?.message === 'SCRIPT_SKILLS_NOT_CONFIRMED')
-                automation.timers.setEnabled(item.id, false);
-            void showRebootPrompt();
-            return completed;
-        },
-        ready: () => Boolean(gameApi.headers && theGame.lib && !pilot.running && !pilot.state.pending && !automation.running)
-    });
-    const runSequence = sections => pilot.run(sections, 'manual_explicit');
-    if (!pilot.state.pending && references.entries('startup').length) {
-        const startWhenReady = () => {
-            if (!gameApi.headers || !theGame.lib || pilot.running || automation.running) { setTimeout(startWhenReady, 500); return; }
-            void pilot.run(references.entries('startup'), 'startup');
-        };
-        setTimeout(startWhenReady, 0);
-    }
-    const inputDocuments = new Set();
-    const onActivity = event => { if (event.isTrusted) pilot.activity(); };
-    const watchActivity = doc => {
-        if (inputDocuments.has(doc)) return;
-        inputDocuments.add(doc);
-        for (const name of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'])
-            doc.addEventListener(name, onActivity, { capture: true, passive: true });
-        for (const frame of doc.querySelectorAll('iframe')) {
-            try { if (frame.contentDocument) watchActivity(frame.contentDocument); } catch {}
-        }
-        doc.addEventListener('load', event => {
-            try { if (event.target.tagName === 'IFRAME' && event.target.contentDocument) watchActivity(event.target.contentDocument); } catch {}
-        }, true);
-    };
-    watchActivity(document);
-    window.addEventListener('pagehide', () => {
-        pilot.dispose();
-        for (const doc of inputDocuments)
-            for (const name of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'])
-                doc.removeEventListener(name, onActivity, true);
-    }, { once: true });
-    const treeOpen = new Set();
-    const scriptNotice = section => {
-        const key = automation.definitions[section]?.displayNotice;
-        return key ? I18N(key) : '';
-    };
-    let autopilotDraft = null;
-    const treeIcon = (symbol, label, action) => {
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'interface-tree-icon';
-        const icons = { '+': 'M12 5v14M5 12h14', '✎': 'M4 20l4-.7L19 8l-3-3L5 16zM14.5 6.5l3 3',
-            '×': 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7M14 10v7',
-            '▶': 'M8 5l11 7-11 7z', '▸': 'M9 6l6 6-6 6', '▾': 'M6 9l6 6 6-6',
-            '⚙': 'M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z' };
-        button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[symbol] || icons['⚙']}"/></svg>`;
-        button.title = label; button.setAttribute('aria-label', label); button.addEventListener('click', action); return button;
-    };
-    const manualFolderLabel = folderId => {
-        return menuTree.folderName(folderId, i18n.language, I18N('SCRIPT_SEQUENCE_NAME'));
-    };
-    const showSection = id => {
-        const section = menuSections.find(item => item.id === id);
-        if (!section) return;
-        openPanel(I18N(section.title), id === 'scripts');
-        if (id === 'settings') {
-            const blessing = settingInput(I18N('VALKYRIES_BLESSING'), 'checkbox', valkyriesBlessing);
-            const ttl = settingInput(I18N('MESSAGE_TTL'), 'number', messageLog.ttl);
-            const limit = settingInput(I18N('MESSAGE_LIMIT'), 'number', currentLog.limit, 1);
-            savePanel = () => {
-                valkyriesBlessing = blessing.checked;
-                userStorage.set('valkyriesBlessing', String(valkyriesBlessing));
-                messageLog.setTTL(ttl.value);
-                userStorage.set('messageTTL', String(messageLog.ttl));
-                currentLog.setLimit(limit.value);
-                userStorage.set('messageLimit', String(currentLog.limit));
-                returnToMenu();
-            };
-        } else if (id === 'autopilot' || id === 'startup' || id === 'restart') {
-            let enabled, idle;
-            if (id === 'restart') {
-                restartDraft ??= { ...automation.settings('RESTART') };
-                for (const [name, initial] of Object.entries(automation.definitions.RESTART.fields)) {
-                    if (restartReference && name === 'sessionReloadHours') continue;
-                    const key = name === 'rebootCountdown' ? 'REBOOT_COUNTDOWN' : `SCRIPT_OPTION_${name.toUpperCase()}`;
-                    const input = settingInput(I18N(key), typeof initial === 'number' ? 'number' : 'checkbox', restartDraft[name], name === 'sessionReloadHours' ? 1 : 0);
-                    if (name === 'sessionReloadHours') { input.max = '5'; input.step = '1'; }
-                    input.addEventListener(typeof initial === 'boolean' ? 'change' : 'input', () => {
-                        restartDraft[name] = typeof initial === 'boolean' ? input.checked : Number(input.value);
-                    });
-                }
-                cancelPanel = () => { const target = restartReturnKind || 'scripts'; restartDraft = restartReference = restartReturnKind = null; showSection(target); };
-            }
-            if (id === 'autopilot') {
-                autopilotDraft ??= { ...pilot.options, intervals: { ...pilot.options.intervals } };
-                const description = document.createElement('p');
-                description.textContent = I18N('AUTOPILOT_DESCRIPTION'); panelBody.append(description);
-                enabled = settingInput(I18N('AUTOPILOT_ENABLED'), 'checkbox', autopilotDraft.enabled);
-                idle = settingInput(I18N('AUTOPILOT_IDLE_MINUTES'), 'number', autopilotDraft.idleMinutes, 5);
-                enabled.addEventListener('change', () => { autopilotDraft.enabled = enabled.checked; });
-                idle.addEventListener('input', () => { autopilotDraft.idleMinutes = Number(idle.value); });
-                cancelPanel = () => { autopilotDraft = null; returnToMenu(); };
-            }
-            const inputs = {};
-            const existing = new Set(references.list(id).filter(entry => !entry.folder).map(entry => entry.section));
-            const picker = document.createElement('details'); picker.className = 'interface-script-picker';
-            const pickerTitle = document.createElement('summary'); pickerTitle.textContent = I18N('SCRIPT_ADD_REFERENCE'); picker.append(pickerTitle);
-            const addOptions = (nodes, parent) => { for (const node of nodes) {
-                if (node.children) {
-                    const folder = document.createElement('details'); folder.dataset.pickerFolder = node.id;
-                    const summary = document.createElement('summary'); summary.className = 'interface-picker-row';
-                    const name = document.createElement('span'); name.textContent = manualFolderLabel(node.id); summary.append(name);
-                    const add = treeIcon('+', I18N('SCRIPT_ADD_FOLDER'), event => { event.preventDefault(); event.stopPropagation(); for (const added of references.addTree(id, node.id) || []) treeOpen.add(added); showSection(id); });
-                    summary.append(add); folder.append(summary);
-                    const children = document.createElement('div'); children.className = 'interface-picker-children';
-                    addOptions(node.children, children); folder.append(children); parent.append(folder);
-                } else {
-                    const section = menuTree.scripts.get(node.id); if (!section || automation.definitions[section]?.hidden || existing.has(section) || id === 'restart' && section === 'RESTART') continue;
-                    const button = document.createElement('button'); button.type = 'button'; button.className = 'interface-picker-script'; button.dataset.pickerScript = section;
-                    button.textContent = I18N(`NAV_${section}`); button.title = scriptNotice(section); button.addEventListener('click', () => { references.add(id, section); showSection(id); }); parent.append(button);
-                }
-            } };
-            addOptions(menuTree.find('scripts')?.children ?? [], picker);
-            headerAdd.hidden = false;
-            headerAddAction = () => { const name = prompt(I18N('SCRIPT_ADD_FOLDER'), I18N('SCRIPT_SEQUENCE_NAME')); if (name?.trim()) { references.addFolder(id, name.trim()); showSection(id); } };
-            panelBody.append(picker);
-            const list = document.createElement('ul'); list.className = 'interface-script-list';
-            let dragged = null;
-            const referenceItems = references.ordered(id);
-            for (const entry of referenceItems) {
-                if (!entry.folder && automation.definitions[entry.section]?.hidden) continue;
-                let ancestor = entry.parent, hidden = false; const checked = new Set();
-                while (ancestor && !checked.has(ancestor)) { checked.add(ancestor); if (!treeOpen.has(ancestor)) hidden = true; ancestor = referenceItems.find(value => value.id === ancestor)?.parent; }
-                if (hidden) continue;
-                const item = document.createElement('li'); item.className = 'interface-sequence-item'; item.draggable = true; item.dataset.referenceId = entry.id;
-                let depth = 0, parent = entry.parent; const ancestors = new Set();
-                while (parent && !ancestors.has(parent)) { ancestors.add(parent); depth++; parent = referenceItems.find(value => value.id === parent)?.parent; }
-                item.style.marginLeft = `${Math.min(depth, 8) * 18}px`;
-                item.addEventListener('dragstart', event => { if (event.target.closest('button, input, select')) { event.preventDefault(); return; } dragged = entry.id; event.dataTransfer.setData('text/plain', entry.id); });
-                item.addEventListener('dragover', event => { if (dragged) event.preventDefault(); });
-                item.addEventListener('drop', event => { if (dragged) { event.preventDefault(); references.move(id, dragged, entry.id); showSection(id); dragged = null; } });
-                const toggleEnabled = document.createElement('input'); toggleEnabled.type = 'checkbox';
-                toggleEnabled.checked = entry.enabled !== false;
-                toggleEnabled.setAttribute('aria-label', I18N('SCRIPT_INCLUDE_SEQUENCE'));
-                toggleEnabled.addEventListener('change', () => references.setEnabled(id, entry.id, toggleEnabled.checked));
-                item.append(toggleEnabled);
-                const folderName = entry.names?.[i18n.language] || (entry.sourceId ? manualFolderLabel(entry.sourceId) : '') || entry.name || I18N(entry.nameKey || 'SCRIPT_SEQUENCE_NAME');
-                const name = document.createElement('span'); name.className = 'interface-script-name'; name.textContent = entry.folder ? folderName : I18N(`NAV_${entry.section}`); item.append(name);
-                if (!entry.folder) name.title = scriptNotice(entry.section);
-                if (id === 'autopilot' && !entry.parent) {
-                    const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.step = '1'; input.value = autopilotDraft.intervals[entry.id] ?? 5; input.title = I18N('AUTOPILOT_INTERVAL');
-                    input.addEventListener('input', () => { autopilotDraft.intervals[entry.id] = input.value === '' ? 5 : Math.max(0, Number(input.value)); });
-                    inputs[entry.id] = input; item.append(input);
-                }
-                if (entry.folder) {
-                    item.append(treeIcon('✎', I18N('SCRIPT_CONFIGURE'), () => { if (treeOpen.has(entry.id)) treeOpen.delete(entry.id); else treeOpen.add(entry.id); showSection(id); }));
-                    item.append(treeIcon('×', I18N('SCRIPT_REMOVE_FOLDER'), () => { references.remove(id, entry.id); showSection(id); }));
-                    const run = treeIcon('▶', I18N('SCRIPT_RUN_CONFIGURED'), () => {
-                        const descendants = new Set([entry.id]); let changed;
-                        do { changed = false; for (const value of references.list(id)) if (descendants.has(value.parent) && !descendants.has(value.id)) { descendants.add(value.id); changed = true; } } while (changed);
-                        const selected = id === 'autopilot' && !entry.parent ? references.scheduled(id).find(value => value.id === entry.id) : null;
-                        void pilot.run(selected ? [selected] : references.entries(id).filter(value => descendants.has(value.id)), 'manual_explicit');
-                    }); run.classList.add('interface-run'); if (id !== 'restart') item.append(run);
-                    if (treeOpen.has(entry.id)) {
-                        const edit = document.createElement('div'); edit.className = 'interface-folder-edit'; edit.style.flexBasis = '100%';
-                        const input = document.createElement('input'); input.type = 'text'; input.value = folderName; input.setAttribute('aria-label', I18N('SCRIPT_RENAME_FOLDER'));
-                        input.addEventListener('change', () => { references.renameFolder(id, entry.id, i18n.language, input.value); name.textContent = input.value || folderName; });
-                        edit.append(input, treeIcon('+', I18N('SCRIPT_ADD_FOLDER'), () => { const child = references.addFolder(id, I18N('SCRIPT_SEQUENCE_NAME'), entry.id); treeOpen.add(entry.id); treeOpen.add(child); showSection(id); })); item.append(edit);
-                    }
-                } else {
-                    if (id !== 'restart' && (['HERO_SKILLS', 'HERO_XP', 'HERO_TITAN_GIFT'].includes(entry.section) || Object.keys(automation.definitions[entry.section].fields).length)) item.append(treeIcon('⚙', I18N('SCRIPT_CONFIGURE'), () => showScriptSettings(entry.section, entry, id)));
-                    item.append(treeIcon('×', I18N('SCRIPT_REMOVE_REFERENCE'), () => { references.remove(id, entry.id); showSection(id); }));
-                    const run = treeIcon('▶', I18N('SCRIPT_RUN_CONFIGURED'), () => { if (pilot.running) pilot.stop(); else void pilot.run([entry], 'manual_explicit'); });
-                    run.classList.add('interface-run'); run.dataset.interfaceRun = entry.section; if (id !== 'restart') item.append(run);
-                }
-                list.append(item);
-            }
-            list.addEventListener('dragover', event => { if (dragged && event.target === list) event.preventDefault(); });
-            list.addEventListener('drop', event => { if (dragged && event.target === list) {
-                event.preventDefault(); const items = references.list(id), item = items.find(value => value.id === dragged);
-                if (item) { delete item.parent; references.save(id, items); references.syncTimers(id); showSection(id); } dragged = null;
-            } });
-            panelBody.append(list);
-            savePanel = () => {
-                if (id === 'restart') {
-                    if (!Number.isSafeInteger(restartDraft.rebootCountdown) || restartDraft.rebootCountdown < 0 ||
-                        !Number.isInteger(restartDraft.sessionReloadHours) || restartDraft.sessionReloadHours < 1 || restartDraft.sessionReloadHours > 5) return;
-                    if (restartReference) references.update(restartReturnKind, restartReference.id, restartDraft);
-                    else { automation.save('RESTART', restartDraft); scheduleSessionReload(); }
-                    const target = restartReturnKind || 'scripts';
-                    restartDraft = restartReference = restartReturnKind = null;
-                    showSection(target);
-                    return;
-                }
-                if (id === 'autopilot') {
-                    pilot.configure({ enabled: enabled.checked, idleMinutes: Number(idle.value),
-                        intervals: { ...autopilotDraft.intervals, ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value === '' ? 5 : Math.max(0, Number(input.value))])) } });
-                    autopilotDraft = null;
-                }
-                returnToMenu();
-            };
-        } else if (id === 'scripts') {
-            sequenceView = true;
-            panel.querySelector('.interface-confirm').setAttribute('aria-label', I18N('SCRIPT_RUN_SEQUENCE'));
-            panel.querySelector('.interface-confirm').title = I18N('SCRIPT_RUN_SEQUENCE');
-            panel.querySelector('.interface-confirm').classList.add('interface-header-run');
-            panel.querySelector('.interface-confirm').innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>';
-            headerAdd.hidden = false;
-            headerAddAction = () => { const folder = menuTree.addFolder(); treeOpen.add(folder); showSection('scripts'); };
-            savePanel = () => void runSequence(menuTree.sequence('scripts', { atomicCollect: true }));
-            cancelPanel = () => { if (sequenceRunning) pilot.stop(); returnToMenu(); };
-            const list = document.createElement('ul');
-            list.className = 'interface-script-list';
-            let dragging = null;
-            const render = (node, parent) => {
-                const script = menuTree.scripts.get(node.id);
-                if (script && automation.definitions[script]?.hidden) return;
-                const item = document.createElement('li');
-                item.dataset.nodeId = node.id;
-                item.className = 'interface-sequence-item';
-                item.draggable = true;
-                item.addEventListener('dragstart', event => {
-                    if (event.target !== item && event.target.closest('input, button, select, a')) { event.preventDefault(); return; }
-                    event.stopPropagation(); dragging = node.id; event.dataTransfer.setData('text/plain', node.id);
-                });
-                item.addEventListener('dragend', () => { dragging = null; });
-                item.addEventListener('dragover', event => { if (dragging) { event.preventDefault(); event.stopPropagation(); } });
-                item.addEventListener('drop', event => {
-                    if (!dragging) return;
-                    event.preventDefault(); event.stopPropagation();
-                    const box = item.getBoundingClientRect();
-                    const relative = (event.clientY - box.top) / Math.max(box.height, 1);
-                    const position = menuTree.folders.has(node.id) && relative > .25 && relative < .75 ? 'inside' : relative < .5 ? 'before' : 'after';
-                    if (menuTree.move(dragging, node.id, position)) showSection('scripts');
-                    dragging = null;
-                });
-                const section = menuTree.scripts.get(node.id);
-                if (section) item.dataset.script = section;
-                const check = document.createElement('input'); check.type = 'checkbox';
-                check.checked = menuTree.enabled(node.id);
-                if (section) check.dataset.sequenceScript = section;
-                check.addEventListener('change', () => menuTree.setEnabled(node.id, check.checked));
-                check.id = `interfaceEnabled_${node.id}`;
-                const label = document.createElement('label'); label.htmlFor = check.id; label.className = 'interface-script-name';
-                label.textContent = node.children ? manualFolderLabel(node.id) : I18N(`NAV_${section}`);
-                if (section) label.title = scriptNotice(section);
-                const status = document.createElement('span'); status.className = 'interface-script-status';
-                if (section) { status.dataset.interfaceStatus = section; status.textContent = scriptReports.has(section) ? ` (${scriptReports.get(section)})` : ''; }
-                label.append(status);
-                const actions = document.createElement('div'); actions.className = 'interface-script-actions';
-                const children = document.createElement('ul'); children.className = 'interface-script-list interface-tree-children';
-                let folderEditor = null;
-                if (node.children) {
-                    children.hidden = !treeOpen.has(node.id);
-                    actions.classList.add('interface-tree-tools');
-                    folderEditor = document.createElement('div'); folderEditor.className = 'interface-folder-edit'; folderEditor.hidden = children.hidden;
-                    const name = document.createElement('input'); name.type = 'text'; name.value = manualFolderLabel(node.id); name.setAttribute('aria-label', I18N('SCRIPT_RENAME_FOLDER'));
-                    name.addEventListener('change', () => { menuTree.renameFolder(node.id, i18n.language, name.value); label.firstChild.textContent = manualFolderLabel(node.id); });
-                    folderEditor.append(name, treeIcon('+', I18N('SCRIPT_ADD_FOLDER'), () => { const child = menuTree.addFolder(node.id); if (child) { treeOpen.add(node.id); treeOpen.add(child); showSection('scripts'); } }));
-                    const toggle = treeIcon('✎', I18N('SCRIPT_CONFIGURE'), () => { children.hidden = !children.hidden; folderEditor.hidden = children.hidden; if (children.hidden) treeOpen.delete(node.id); else treeOpen.add(node.id); toggle.setAttribute('aria-expanded', String(!children.hidden)); });
-                    toggle.setAttribute('aria-expanded', String(!children.hidden));
-                    actions.append(toggle);
-                    actions.append(treeIcon('×', I18N('SCRIPT_REMOVE_FOLDER'), () => { menuTree.removeFolder(node.id); showSection('scripts'); }));
-                } else if (section && (['HERO_SKILLS', 'HERO_XP', 'HERO_TITAN_GIFT', 'INVENTORY_BOXES'].includes(section) || Object.keys(automation.definitions[section].fields).length)) {
-                    actions.append(treeIcon('⚙', I18N('SCRIPT_CONFIGURE'), () => showScriptSettings(section)));
-                }
-                if (section) {
-                    const run = treeIcon('▶', I18N('SCRIPT_RUN_CONFIGURED'), () => {
-                        if (automation.running?.section === section) { if (sequenceRunning) pilot.stop(); automation.stop(); refreshRunButtons(); }
-                        else void runScript(section, run, status);
-                    });
-                    run.classList.add('interface-run'); run.dataset.interfaceRun = section;
-                    actions.append(run);
-                } else if (node.children) {
-                    const run = treeIcon('▶', I18N('SCRIPT_RUN_CONFIGURED'), () => void runSequence(menuTree.sequence(node.id, { atomicCollect: true, ignoreRootEnabled: true })));
-                    run.classList.add('interface-run');
-                    actions.append(run);
-                }
-                item.append(check, label, actions);
-                if (folderEditor) item.append(folderEditor);
-                if (node.children) { for (const child of node.children) render(child, children); item.append(children); }
-                parent.append(item);
-            };
-            for (const node of menuTree.find('scripts')?.children ?? []) render(node, list);
-            list.addEventListener('dragover', event => { if (dragging && event.target === list) event.preventDefault(); });
-            list.addEventListener('drop', event => { if (dragging && event.target === list) { event.preventDefault(); if (menuTree.move(dragging, 'scripts')) showSection('scripts'); dragging = null; } });
-            panelBody.append(list); refreshRunButtons();
-        } else if (id === 'navigation') {
-            const list = document.createElement('ul'); list.className = 'interface-script-list';
-            const entries = menuTree.find('navigation')?.children ?? [];
-            let dragged = null;
-            for (const node of entries) {
-                const section = menuTree.navigation.get(node.id);
-                if (!section) continue;
-                const item = document.createElement('li'); item.dataset.script = section; item.dataset.nodeId = node.id; item.draggable = true;
-                item.addEventListener('dragstart', event => {
-                    if (event.target.closest('button, input, a')) { event.preventDefault(); return; }
-                    dragged = node.id; event.dataTransfer.setData('text/plain', node.id);
-                });
-                item.addEventListener('dragend', () => { dragged = null; });
-                item.addEventListener('dragover', event => { if (dragged) event.preventDefault(); });
-                item.addEventListener('drop', event => {
-                    if (!dragged) return;
-                    event.preventDefault();
-                    const box = item.getBoundingClientRect();
-                    if (menuTree.move(dragged, node.id, event.clientY < box.top + box.height / 2 ? 'before' : 'after')) showSection('navigation');
-                    dragged = null;
-                });
-                const button = document.createElement('button'); button.type = 'button'; button.className = 'interface-script-link';
-                button.textContent = I18N(`NAV_${section}`);
-                button.addEventListener('click', () => {
-                    try { navigateToGameSection(section); closeMenu(); interfaceSidebar.classList.remove('sidebar_open');
-                        if (!automation.requiresReload) syncOverlay?.classList.remove('sidebar__overlay_show');
-                    } catch (error) { console.error('Unable to open game section:', section, error); button.textContent = `${I18N(`NAV_${section}`)} — ${I18N('NAV_UNAVAILABLE')}`; }
-                });
-                item.append(button); list.append(item);
-            }
-            panelBody.append(list);
-        } else {
-            const text = document.createElement('p');
-            text.textContent = I18N('MENU_SECTION_PENDING');
-            panelBody.append(text);
-        }
-    };
-    interfaceSidebar.addEventListener('click', event => {
-        if (event.target.closest('[data-interface-close]')) { closeMenu(); return; }
-        const button = event.target.closest('[data-interface-dialog]');
-        if (button) showSection(button.dataset.interfaceDialog);
-    });
-
+    let logo, sidebar;
+    while (!(logo = document.querySelector('.layout-header__logo-hw')) || !(sidebar = document.querySelector('.sidebar')))
+        await new Promise(resolve => setTimeout(resolve, 100));
+    logo.afterTemplate(`
+        <div id="interfaceMessage" style="flex: 1; height: 0; min-width: 0; position: relative; z-index: 100; overflow: visible; cursor: pointer; color: #f5f5f5; text-shadow: 0 1px 2px #000; overflow-wrap: anywhere"></div>
+        <nav class="layout-nav" id="interfaceNav">
+            <ul class="user-control-list"><li class="user-control-list-item">
+                <button type="button" class="user-control-lang-button" onclick="{{ onInterfaceToggle }}">
+                    <span class="user-control-lang-button-label">&#9208;&#9654;</span>
+                </button>
+            </li></ul>
+        </nav>`, (code, callback) => eval(code));
+    sidebar.afterTemplate(menuTemplate, (code, callback) => eval(code));
     //#endregion
 
 })();

@@ -1,0 +1,6 @@
+{
+  "buyBuffs": true,
+  "collectRewards": true,
+  "battles": true,
+  "avoidDeaths": true
+}

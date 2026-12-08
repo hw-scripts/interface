@@ -1,0 +1,6 @@
+{
+  "raid": true,
+  "openChests": true,
+  "battles": false,
+  "autoTeam": true
+}
