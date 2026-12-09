@@ -1038,6 +1038,7 @@
         constructor(userId, scriptRegistry) {
             this.prefix = `${manifest.name}:${userId ?? 'default'}:`;
             this.scriptRegistry = scriptRegistry;
+            this.treeScripts = { startTree: new Set(), autoTree: new Set() };
             this.dirty = new Set();
             this.pendingWrite = false;
             for (const name of ['settings', 'scriptTree', 'startTree', 'autoTree']) {
@@ -1073,6 +1074,7 @@
                         return subtreeChanged;
                     };
                     reconcile(value);
+                    if (this.treeScripts[name]) this.treeScripts[name] = found;
                     if (name === 'scriptTree') {
                         for (const scriptName of scriptRegistry.keys()) {
                             if (found.has(scriptName)) continue;
@@ -1164,7 +1166,7 @@
                     for (const child of item.children) checkScripts(child);
                 } else if (typeof item.scriptName === 'string') {
                     if (!this.scriptRegistry.has(item.scriptName)) throw new RangeError('Script not found in registry');
-                    if (names.has(item.scriptName) || this.treeFindScript(tree, item.scriptName))
+                    if (names.has(item.scriptName) || (this.treeScripts[tree] ? this.treeScripts[tree].has(item.scriptName) : this.treeFindScript(tree, item.scriptName)))
                         throw new RangeError('Script already exists in tree');
                     names.add(item.scriptName);
                 }
@@ -1177,6 +1179,7 @@
             };
             identifyFolders(copy);
             children.splice(index, 0, copy);
+            if (this.treeScripts[tree]) for (const name of names) this.treeScripts[tree].add(name);
             this.treeChangeFolders(tree, parentPath);
         }
         treeRemove(tree, path) {
@@ -1186,6 +1189,13 @@
                 throw new RangeError('Cannot remove script from script tree');
             const parent = this.treeGet(tree, path.slice(0, -1));
             (Array.isArray(parent) ? parent : parent.children).splice(path[path.length - 1], 1);
+            if (this.treeScripts[tree]) {
+                const removeNames = item => {
+                    if (Array.isArray(item.children)) item.children.forEach(removeNames);
+                    else if (item.scriptName) this.treeScripts[tree].delete(item.scriptName);
+                };
+                removeNames(node);
+            }
             if (tree === 'scriptTree' && Array.isArray(node.children)) {
                 const scripts = [];
                 const collect = nodes => {
@@ -1222,7 +1232,7 @@
             from.splice(oldIndex, 1);
             if (from === to && oldIndex < index) index--;
             to.splice(index, 0, node);
-            for (const folder of new Set(affected)) folder.id = crypto.randomUUID();
+            for (const folder of new Set(affected)) this.treeChangeFolderId(tree, folder);
         }
         treeRename(tree, path, name) {
             const node = this.treeGet(tree, path);
@@ -1234,8 +1244,13 @@
             if (tree !== 'startTree' && tree !== 'autoTree') return;
             for (let length = 1; length <= path.length; length++) {
                 const folder = this.treeGet(tree, path.slice(0, length));
-                if (Array.isArray(folder?.children)) folder.id = crypto.randomUUID();
+                if (Array.isArray(folder?.children)) this.treeChangeFolderId(tree, folder);
             }
+        }
+        treeChangeFolderId(tree, folder) {
+            const wasOpen = treeOpen.delete(`${tree}:${folder.id}`);
+            folder.id = crypto.randomUUID();
+            if (wasOpen) treeOpen.add(`${tree}:${folder.id}`);
         }
         treeFindScript(tree, scriptName) {
             const find = nodes => {
@@ -1491,8 +1506,185 @@
     function I18N(key_name) { return i18n.get(key_name); }
     //#endregion
 
+    class MessageLog {
+        constructor(element, ttl = 0, { overwrite = true, limit = Infinity } = {}) {
+            this.element = element;
+            this.entries = new Map();
+            this.overwrite = overwrite;
+            this.limit = limit;
+            this.setTTL(ttl);
+        }
+
+        setTTL(value) {
+            const seconds = Number(value);
+            this.ttl = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+            if (!this.ttl && this.overwrite) {
+                const entries = [...this.entries.values()];
+                for (const entry of entries.slice(0, -1)) this.remove(entry.id);
+            }
+            for (const entry of this.entries.values()) this.schedule(entry);
+        }
+
+        remove(id) {
+            const entry = this.entries.get(id);
+            if (!entry) return;
+            clearTimeout(entry.timer);
+            entry.element.remove();
+            this.entries.delete(id);
+        }
+
+        clear() {
+            for (const id of this.entries.keys()) this.remove(id);
+        }
+
+        setLimit(value) {
+            this.limit = Math.max(1, Math.floor(Number(value) || 20));
+            while (this.entries.size > this.limit) this.remove(this.entries.keys().next().value);
+        }
+
+        schedule(entry) {
+            clearTimeout(entry.timer);
+            if (this.ttl && !entry.pending)
+                entry.timer = setTimeout(() => this.remove(entry.id), this.ttl * 1000);
+        }
+
+        write(text, { id = Symbol(), pending = false } = {}) {
+            // Countdown updates reuse id with pending: true; the final update clears pending to start TTL.
+            if (!this.ttl && this.overwrite) {
+                for (const previous of this.entries.keys()) {
+                    if (previous !== id) this.remove(previous);
+                }
+            }
+            let entry = this.entries.get(id);
+            if (!entry) {
+                entry = { id, element: document.createElement('div') };
+                this.entries.set(id, entry);
+                this.element.append(entry.element);
+            }
+            entry.element.textContent = text;
+            entry.pending = pending;
+            this.schedule(entry);
+            while (this.entries.size > this.limit) this.remove(this.entries.keys().next().value);
+            return id;
+        }
+    }
+
+    class CompactExecutionLog {
+        constructor(storage, limit = 131072, recordLimit = 32768, retention = 48 * 60 * 60 * 1000) {
+            Object.assign(this, { storage, limit, recordLimit, retention });
+            this.pending = new Map();
+            try {
+                const saved = JSON.parse(storage.get('executionLog:v1') ?? '[]');
+                this.entries = Array.isArray(saved) ? saved.filter(row => Array.isArray(row) && row.length === 4 &&
+                    typeof row[0] === 'string' && typeof row[1] === 'number' && typeof row[2] === 'string' &&
+                    Array.isArray(row[3]) && row[3].every(event => Array.isArray(event) && event.length === 4 &&
+                        typeof event[0] === 'string' && Array.isArray(event[1]) && event[1].every(bucket => Array.isArray(bucket) && bucket.length === 2 && Number.isSafeInteger(bucket[0]) && Number.isSafeInteger(bucket[1]) && bucket[1] > 0) &&
+                        typeof event[2] === 'number' && typeof event[3] === 'string')) : [];
+            } catch { this.entries = []; }
+            this.trim();
+        }
+        trim() {
+            const cutoff = Date.now() - this.retention;
+            const cutoffHour = Math.floor(cutoff / 3600000);
+            for (const row of this.entries) {
+                for (const event of row[3]) event[1] = event[1].filter(bucket => bucket[0] >= cutoffHour);
+                row[3] = row[3].filter(event => event[1].length);
+            }
+            this.entries = this.entries.filter(row => row[3].length || row[1] >= cutoff);
+            for (const row of this.entries)
+                while (JSON.stringify(row[3]).length > this.recordLimit && row[3].length > 1) row[3].shift();
+            let serialized = JSON.stringify(this.entries);
+            while (serialized.length > this.limit && this.entries.length > 1) {
+                this.entries.shift(); serialized = JSON.stringify(this.entries);
+            }
+            while (serialized.length > this.limit && this.entries.length && this.entries[0][3].length) {
+                this.entries[0][3].shift(); serialized = JSON.stringify(this.entries);
+            }
+            return serialized;
+        }
+        persist() {
+            try { this.storage.set('executionLog:v1', this.trim()); }
+            catch (error) { console.warn('Unable to save execution log:', error); }
+            this.onChange?.();
+        }
+        clear() { this.entries = []; this.pending.clear(); this.persist(); }
+        start(section, name) {
+            this.trim();
+            let row = this.entries.find(item => item[0] === section);
+            if (!row) { row = [section, Date.now(), String(name).slice(0, 128), []]; this.entries.push(row); }
+            else { row[1] = Date.now(); row[2] = String(name).slice(0, 128); }
+            for (const [id, state] of this.pending) if (state.section === section) this.pending.delete(id);
+            this.persist();
+        }
+        write(section, key, text, { id, pending = false } = {}) {
+            this.trim();
+            let row = this.entries.find(item => item[0] === section);
+            if (!row) { this.start(section, section); row = this.entries.find(item => item[0] === section); }
+            const now = Date.now(), raw = String(text), value = raw.length > 24000 ? `${raw.slice(0, 24000)}\n[truncated]` : raw, eventKey = String(key).slice(0, 512);
+            let event = row[3].find(item => item[0] === eventKey);
+            const prior = id !== undefined ? this.pending.get(id) : null;
+            const isNew = !event;
+            if (isNew) { event = [eventKey, [], now, value]; row[3].push(event); }
+            if (isNew || !prior || prior.section !== section || prior.key !== eventKey) {
+                const hour = Math.floor(now / 3600000);
+                let bucket = event[1].find(item => item[0] === hour);
+                if (!bucket) { bucket = [hour, 0]; event[1].push(bucket); }
+                bucket[1]++;
+            }
+            event[2] = now; event[3] = value;
+            if (id !== undefined) {
+                if (pending) this.pending.set(id, { section, key: eventKey });
+                else this.pending.delete(id);
+            }
+            row[1] = now;
+            row[3].splice(row[3].indexOf(event), 1); row[3].push(event);
+            this.entries.splice(this.entries.indexOf(row), 1); this.entries.push(row);
+            this.persist();
+        }
+        text() {
+            this.trim();
+            const stamp = time => { const date = new Date(time), pad = n => String(n).padStart(2, '0'); return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}  ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`; };
+            return this.entries.map(([, time, name, events]) => `${name} (${stamp(time)})\n  ${events.map(([, buckets, eventTime, text]) => { const count = buckets.reduce((sum, bucket) => sum + bucket[1], 0); const message = text === I18N('SCRIPT_CHECKED_NO_ACTION') ? I18N('SCRIPT_DAILY_SKIPPED') : text; return `${stamp(eventTime)} ${message}${count > 1 ? ` ×${count}` : ''}`; }).join('\n  ')}`).join('\n\n');
+        }
+        static diagnostic(value, limit = 10000) {
+            const seen = new WeakSet();
+            try {
+                const json = JSON.stringify(value, (key, item) => {
+                    if (item && typeof item === 'object') {
+                        if (seen.has(item)) return '[circular]';
+                        seen.add(item);
+                    }
+                    return item;
+                }, 2);
+                if (json === undefined) return 'null';
+                return json.length > limit ? `${json.slice(0, limit)}\n[truncated]` : json;
+            } catch { return '[unserializable]'; }
+        }
+    }
     //#region Event handlers
     let autopilotDraft = { enabled: false, idleMinutes: 5, intervals: {} };
+    let currentLog, messageLog, executionLog;
+
+    function updateLogButtons() {
+        const empty = !executionLog.entries.some(row => row[3].length);
+        document.getElementById('interfaceLogSave').disabled = empty;
+        document.getElementById('interfaceLogClear').disabled = empty;
+    }
+
+    function onLogClear() { executionLog.clear(); }
+
+    function onLogSave() {
+        const blob = new Blob(['\uFEFF', executionLog.text()], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        const nickname = String(memoryStorage.memoryStorage.user?.info?.name || memoryStorage.memoryStorage.user?.info?.id || 'account')
+            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'account';
+        link.href = url;
+        link.download = `${nickname}-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+        link.click();
+        executionLog.clear();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
 
     function onLanguageChange(event) {
         const language = event.currentTarget.value;
@@ -1506,6 +1698,10 @@
     function onMenuClick(event) {
         const section = document.getElementById(`${event.currentTarget.id}Section`);
         if (!section) return;
+        const sidebar = document.getElementById('interfaceSidebar');
+        sidebar.querySelector('.interface-menu-actions').hidden = true;
+        sidebar.classList.add('interface-section-open');
+        document.getElementById('interfaceLog').hidden = section.id !== 'scriptsSection';
         for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
             panel.hidden = panel !== section;
         if (section.id === 'settingsSection') {
@@ -1545,6 +1741,10 @@
 
     function onPanelClose(event) {
         event.currentTarget.closest('section').hidden = true;
+        const sidebar = document.getElementById('interfaceSidebar');
+        sidebar.querySelector('.interface-menu-actions').hidden = false;
+        sidebar.classList.remove('interface-section-open');
+        document.getElementById('interfaceLog').hidden = true;
     }
 
     function onScriptEnabledChange(event) {
@@ -1583,6 +1783,8 @@
         userStorage.settingSet('valkyriesBlessing', valkyriesBlessing);
         userStorage.settingSet('messageTTL', ttl);
         userStorage.settingSet('messageLimit', limit);
+        messageLog.setTTL(ttl);
+        currentLog.setLimit(limit);
         userStorage.flush();
         onPanelClose(event);
     }
@@ -1590,6 +1792,12 @@
     function onInterfaceToggle() {
         const sidebar = document.getElementById('interfaceSidebar');
         const open = sidebar.classList.toggle('sidebar_open');
+        if (!open) {
+            for (const panel of sidebar.querySelectorAll('.interface-panel')) panel.hidden = true;
+            sidebar.querySelector('.interface-menu-actions').hidden = false;
+            sidebar.classList.remove('interface-section-open');
+            document.getElementById('interfaceLog').hidden = true;
+        }
         document.querySelector('.sidebar__overlay')?.classList.toggle('sidebar__overlay_show', open);
     }
 
@@ -1598,6 +1806,16 @@
     }
 
     const treeOpen = new Set();
+
+    function availableScripts(tree, nodes = userStorage.scriptTree) {
+        return nodes.flatMap(node => {
+            if (Array.isArray(node.children)) {
+                const children = availableScripts(tree, node.children);
+                return children.length ? [{ ...node, children }] : [];
+            }
+            return node.scriptName && !userStorage.treeScripts[tree].has(node.scriptName) ? [node] : [];
+        });
+    }
 
     function treePath(tree, id, nodes = userStorage.treeGet(tree), parent = []) {
         for (let index = 0; index < nodes.length; index++) {
@@ -1616,7 +1834,7 @@
         if (tree === 'scriptTree') {
             document.getElementById('picker-startTree')?.refresh();
             document.getElementById('picker-autoTree')?.refresh();
-        }
+        } else document.getElementById(`picker-${tree}`)?.refresh();
     }
 
     function treeItem(element) {
@@ -1633,8 +1851,7 @@
         const tree = treeForSection(event.currentTarget);
         if (!tree) return;
         const parent = treeItem(event.currentTarget);
-        const name = prompt(I18N('SCRIPT_ADD_FOLDER'), I18N('SCRIPT_SEQUENCE_NAME'));
-        if (name === null || !name.trim()) return;
+        const name = I18N('SCRIPT_SEQUENCE_NAME');
         userStorage.treeAdd(tree, parent?.path ?? [], { name: name.trim(), children: [] }, 0);
         if (parent) treeOpen.add(`${tree}:${parent.node.id}`);
         const destination = userStorage.treeGet(tree, parent?.path ?? []);
@@ -1646,8 +1863,7 @@
     function onRenameFolder(event) {
         const item = treeItem(event.currentTarget);
         if (!item || !Array.isArray(item.node.children)) return;
-        const name = prompt(I18N('SCRIPT_RENAME_FOLDER'), item.node.name ?? '');
-        if (name === null) return;
+        const name = event.currentTarget.value;
         const wasOpen = treeOpen.delete(`${item.tree}:${item.node.id}`);
         userStorage.treeRename(item.tree, item.path, name.trim());
         if (wasOpen) treeOpen.add(`${item.tree}:${item.node.id}`);
@@ -1659,7 +1875,6 @@
         if (!item) return;
         userStorage.treeRemove(item.tree, item.path);
         refreshTree(item.tree);
-        document.getElementById(`picker-${item.tree}`)?.refresh();
     }
 
     function onFolderEnabledChange(event) {
@@ -1676,8 +1891,9 @@
         const item = treeItem(event.currentTarget);
         if (!item) return;
         const key = `${item.tree}:${item.node.id}`;
-        if (event.currentTarget.open) treeOpen.add(key);
-        else treeOpen.delete(key);
+        if (treeOpen.has(key)) treeOpen.delete(key);
+        else treeOpen.add(key);
+        refreshTree(item.tree);
     }
 
     function onTreeDragStart(event) {
@@ -1724,12 +1940,11 @@
         const tree = treeForSection(event.currentTarget);
         const id = event.currentTarget.closest('li').id;
         const name = id.slice(`picker:${tree}:`.length);
-        if (!InterfaceScript.registry.has(name) || userStorage.treeFindScript(tree, name)) return;
+        if (!InterfaceScript.registry.has(name) || userStorage.treeScripts[tree].has(name)) return;
         const params = { ...(userStorage.scriptGet(name) ?? {}) };
         delete params.enabled;
         userStorage.treeAdd(tree, [], { scriptName: name, params });
         refreshTree(tree);
-        document.getElementById(`picker-${tree}`)?.refresh();
     }
 
     function onPickFolder(event) {
@@ -1739,35 +1954,19 @@
         const id = event.currentTarget.closest('li').id.slice(`picker:${tree}:`.length);
         const sourcePath = treePath('scriptTree', id);
         if (!sourcePath) return;
-        const source = userStorage.treeGet('scriptTree', sourcePath);
-        if (!Array.isArray(source.children)) return;
-        const copyFolder = (folder, parentPath) => {
-            const parent = userStorage.treeGet(tree, parentPath);
-            const children = Array.isArray(parent) ? parent : parent.children;
-            let destination = children.find(node => Array.isArray(node.children) && node.id === folder.id);
-            if (!destination) {
-                userStorage.treeAdd(tree, parentPath, { id: folder.id, name: folder.name, children: [] });
-                destination = children[children.length - 1];
-            }
-            for (const child of folder.children) {
-                const target = treePath(tree, destination.id);
-                if (Array.isArray(child.children)) {
-                    copyFolder(child, target);
-                } else if (child.scriptName && InterfaceScript.registry.has(child.scriptName)) {
-                    const existing = treePath(tree, child.scriptName);
-                    if (existing) {
-                        userStorage.treeMove(tree, existing, target);
-                    } else {
-                        const params = { ...(userStorage.scriptGet(child.scriptName) ?? {}) };
-                        delete params.enabled;
-                        userStorage.treeAdd(tree, target, { scriptName: child.scriptName, params });
-                    }
-                }
-            }
-        };
-        copyFolder(source, []);
+        const source = availableScripts(tree, [userStorage.treeGet('scriptTree', sourcePath)])[0];
+        if (!source || !Array.isArray(source.children)) return;
+        const copyFolder = folder => ({
+            name: folder.name,
+            children: folder.children.map(child => {
+                if (Array.isArray(child.children)) return copyFolder(child);
+                const params = { ...(child.params ?? {}) };
+                delete params.enabled;
+                return { scriptName: child.scriptName, params };
+            })
+        });
+        userStorage.treeAdd(tree, [], copyFolder(source));
         refreshTree(tree);
-        document.getElementById(`picker-${tree}`)?.refresh();
     }
 
     let scriptSettings = { tree: '', name: '', entries: [] };
@@ -1796,6 +1995,7 @@
         };
         document.getElementById('scriptSettingsTitle').textContent = `${I18N(`NAV_${scriptSettings.name}`)} — ${I18N('SCRIPT_CONFIGURE')}`;
         document.getElementById('scriptSettingsFields').refresh();
+        document.getElementById('interfaceLog').hidden = false;
         for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
             panel.hidden = panel.id !== 'scriptSettings';
     }
@@ -1825,6 +2025,7 @@
         const sections = { scriptTree: 'scriptsSection', startTree: 'startupSection', autoTree: 'autopilotSection' };
         for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
             panel.hidden = panel.id !== sections[scriptSettings.tree];
+        document.getElementById('interfaceLog').hidden = scriptSettings.tree !== 'scriptTree';
     }
     //#endregion
 
@@ -2139,6 +2340,15 @@
     .interface-panel .interface-script-actions .interface-menu-action { flex: 0 1 auto; width: auto; padding: 4px 6px; min-height: 32px; font-size: 13px; text-align: center; }
     .interface-panel .interface-script-name { min-width: 0; overflow-wrap: anywhere; }
     .interface-panel .interface-script-list li.interface-sequence-item { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .interface-panel .interface-script-list li.interface-sequence-item { display: block; }
+    .interface-panel .interface-script-list li.interface-sequence-item > div { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
+    .interface-panel .interface-script-list li.interface-sequence-item > div > [hidden] { display: none; }
+    .interface-panel .interface-script-list li.interface-sequence-item > div:has(> input[type="number"]:not([hidden])) { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+    .interface-panel .interface-script-list li.interface-sequence-item > div > details { grid-column: 2 / -1; min-width: 0; }
+    .interface-panel .interface-script-list li.interface-sequence-item > div > .interface-folder-edit,
+    .interface-panel .interface-script-list li.interface-sequence-item > div > .interface-tree-children { grid-column: 1 / -1; }
+    .interface-panel .interface-script-picker ul { list-style: none; margin: 0; padding: 0; }
+    .interface-panel .interface-script-picker ul ul { margin-left: 16px; border-left: 1px solid #d9bd7b; padding-left: 8px; }
     .interface-panel .interface-script-list li[data-reference-id] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .interface-panel [data-reference-id] .interface-script-name { flex: 1 1 120px; }
     .interface-panel [data-reference-id] input[type=number] { width: 65px; }
@@ -2158,13 +2368,17 @@
         <div case="item.node.children">
             <input type="checkbox" checked="{{ item.node.enabled !== false }}" onchange="{{ onFolderEnabledChange }}">
             <input type="number" min="0" name="{{ 'interval:' + item.node.id }}" value="{{ autopilotDraft.intervals[item.node.id] ?? 5 }}" title="{{ I18N('AUTOPILOT_INTERVAL') }}" oninput="{{ onAutopilotChange }}" hidden="{{ item.tree !== 'autoTree' || item.depth !== 0 }}">
-            <details open="{{ treeOpen.has(item.tree + ':' + item.node.id) }}" ontoggle="{{ onFolderToggle }}">
-                <summary>{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }}</summary>
-                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
-                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_RENAME_FOLDER') }}" onclick="{{ onRenameFolder }}">&#9998;</button>
+            <span class="interface-script-name">{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }}</span>
+            <div class="interface-script-actions interface-tree-tools">
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onFolderToggle }}">&#9998;</button>
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_FOLDER') }}" onclick="{{ onRemoveTreeItem }}">&#10005;</button>
-                <ul class="interface-script-list interface-tree-children" forEach="child of item.node.children" template="treeNode({ node: child, tree: item.tree, depth: item.depth + 1 })"></ul>
-            </details>
+                <button type="button" class="interface-tree-icon interface-run" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
+            </div>
+                <div class="interface-folder-edit" hidden="{{ !treeOpen.has(item.tree + ':' + item.node.id) }}">
+                    <input type="text" value="{{ item.node.name }}" onchange="{{ onRenameFolder }}">
+                    <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
+                </div>
+                <ul class="interface-script-list interface-tree-children" hidden="{{ !treeOpen.has(item.tree + ':' + item.node.id) }}" forEach="child of item.node.children" template="treeNode({ node: child, tree: item.tree, depth: item.depth + 1 })"></ul>
         </div>
         <div case="item.node.scriptName">
             <input type="checkbox" checked="{{ item.tree === 'scriptTree' ? item.node.params?.enabled === true : item.node.enabled !== false }}" onchange="{{ onScriptEnabledChange }}">
@@ -2182,12 +2396,12 @@
     <li id="{{ 'picker:' + item.tree + ':' + (item.node.scriptName || item.node.id) }}" switch="div">
         <div case="item.node.children">
             <details>
-                <summary>{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }} <button type="button" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onPickFolder }}">&#43;</button></summary>
+                <summary class="interface-picker-row">{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }} <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onPickFolder }}">&#43;</button></summary>
                 <ul forEach="child of item.node.children" template="pickerNode({ node: child, tree: item.tree })"></ul>
             </details>
         </div>
         <div case="item.node.scriptName">
-            <button type="button" class="interface-picker-script" onclick="{{ onPickScript }}" hidden="{{ !!userStorage.treeFindScript(item.tree, item.node.scriptName) }}">{{ I18N('NAV_' + item.node.scriptName) }}</button>
+            <button type="button" class="interface-picker-script" onclick="{{ onPickScript }}">{{ I18N('NAV_' + item.node.scriptName) }}</button>
         </div>
     </li>
 </template>
@@ -2208,8 +2422,8 @@
         <nav class="interface-menu-actions">
             <div class="interface-menu-row">
                 <button id="settings" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_GENERAL_SETTINGS') }}</button>
-                <button type="button" class="interface-log-action" title="{{ I18N('MESSAGE_LOG_SAVE') }}" aria-label="{{ I18N('MESSAGE_LOG_SAVE') }}">&#128190;</button>
-                <button type="button" class="interface-log-action" title="{{ I18N('MESSAGE_LOG_CLEAR') }}" aria-label="{{ I18N('MESSAGE_LOG_CLEAR') }}">&#128465;</button>
+                <button id="interfaceLogSave" type="button" class="interface-log-action" title="{{ I18N('MESSAGE_LOG_SAVE') }}" onclick="{{ onLogSave }}">&#128190;</button>
+                <button id="interfaceLogClear" type="button" class="interface-log-action" title="{{ I18N('MESSAGE_LOG_CLEAR') }}" onclick="{{ onLogClear }}">&#128465;</button>
             </div>
             <div class="interface-menu-row"><button id="startup" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_STARTUP') }}</button></div>
             <div class="interface-menu-row"><button id="scripts" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_SCRIPTS') }}</button></div>
@@ -2225,8 +2439,8 @@
                 </div>
                 <div class="interface-panel-body">
                     <label class="interface-setting"><input type="checkbox" name="valkyriesBlessing" checked="{{ userStorage.settingsGet('valkyriesBlessing') === true }}">{{ I18N('VALKYRIES_BLESSING') }}</label>
-                    <label class="interface-setting">{{ I18N('MESSAGE_TTL') }}<input type="number" name="messageTTL" min="0" value="{{ userStorage.settingsGet('messageTTL') ?? 0 }}"></label>
-                    <label class="interface-setting">{{ I18N('MESSAGE_LIMIT') }}<input type="number" name="messageLimit" min="1" value="{{ userStorage.settingsGet('messageLimit') ?? 20 }}"></label>
+                    <label class="interface-setting"><input type="number" name="messageTTL" min="0" value="{{ userStorage.settingsGet('messageTTL') ?? 0 }}">{{ I18N('MESSAGE_TTL') }}</label>
+                    <label class="interface-setting"><input type="number" name="messageLimit" min="1" value="{{ userStorage.settingsGet('messageLimit') ?? 20 }}">{{ I18N('MESSAGE_LIMIT') }}</label>
                 </div>
             </form>
         </section>
@@ -2239,7 +2453,7 @@
                     <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
                 </div>
                 <div class="interface-panel-body">
-                    <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-startTree" forEach="node of userStorage.scriptTree" template="pickerNode({ node, tree: 'startTree' })"></ul></details>
+                    <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-startTree" forEach="node of availableScripts('startTree')" template="pickerNode({ node, tree: 'startTree' })"></ul></details>
                     <ul id="tree-startTree" class="interface-script-list" forEach="node of userStorage.startTree" template="treeNode({ node, tree: 'startTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
                 </div>
             </form>
@@ -2249,7 +2463,7 @@
                 <div class="interface-panel-header">
                     <h2 class="menu__help-title">{{ I18N('MENU_SCRIPTS') }}</h2>
                     <button type="button" class="interface-tree-icon interface-header-add" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
-                    <button type="button" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}" onclick="{{ onPanelClose }}">&#10003;</button>
+                    <button type="button" class="interface-tree-icon interface-confirm interface-header-run" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
                     <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
                 </div>
                 <div class="interface-panel-body">
@@ -2269,7 +2483,7 @@
                     <p>{{ I18N('AUTOPILOT_DESCRIPTION') }}</p>
                     <label class="interface-setting"><input type="checkbox" name="autopilotEnabled" onchange="{{ onAutopilotChange }}">{{ I18N('AUTOPILOT_ENABLED') }}</label>
                     <label class="interface-setting">{{ I18N('AUTOPILOT_IDLE_MINUTES') }}<input type="number" name="autopilotIdle" min="5" value="5" oninput="{{ onAutopilotChange }}"></label>
-                    <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-autoTree" forEach="node of userStorage.scriptTree" template="pickerNode({ node, tree: 'autoTree' })"></ul></details>
+                    <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-autoTree" forEach="node of availableScripts('autoTree')" template="pickerNode({ node, tree: 'autoTree' })"></ul></details>
                     <ul id="tree-autoTree" class="interface-script-list" forEach="node of userStorage.autoTree" template="treeNode({ node, tree: 'autoTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
                 </div>
             </form>
@@ -2325,6 +2539,19 @@
             </li></ul>
         </nav>`, (code, callback) => eval(code));
     sidebar.afterTemplate(menuTemplate, (code, callback) => eval(code));
+    currentLog = new MessageLog(document.getElementById('interfaceMessage'), 0, { overwrite: false });
+    currentLog.setLimit(userStorage.settingsGet('messageLimit') ?? 20);
+    document.getElementById('interfaceMessage').addEventListener('click', () => currentLog.clear());
+    messageLog = new MessageLog(document.getElementById('interfaceLog'), userStorage.settingsGet('messageTTL') ?? 0);
+    executionLog = new CompactExecutionLog(userStorage);
+    executionLog.onChange = updateLogButtons;
+    updateLogButtons();
+    document.querySelector('.sidebar__overlay')?.addEventListener('click', () => {
+        if (document.getElementById('interfaceSidebar').classList.contains('sidebar_open')) onInterfaceToggle();
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && document.getElementById('interfaceSidebar').classList.contains('sidebar_open')) onInterfaceToggle();
+    });
     //#endregion
 
 })();
