@@ -1,4 +1,5 @@
 {
+    "SCRIPT_INCOMPLETE":  "Не готово",
     "NAV_INVENTORY_BOXES":  "Открыть наборы из инвентаря",
     "SCRIPT_OPTION_INCLUDEINVENTORYBOXES":  "Открыть наборы из инвентаря",
     "SCRIPT_OPTION_EQUIPMENTBOXES":  "Сундуки фрагментов экипировки",

@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function buyGoldShops(report, token) {
         const shops = await gameApi.call('shopGetAll');
         if (token.stopped) return;
@@ -25,6 +25,7 @@ async parameters => {
                 const price = Number(slot.cost?.gold);
                 if (!(price > 0) || price > gold) continue;
                 await gameApi.call('shopBuy', { shopId, slot: id, cost: slot.cost, reward: slot.reward });
+                changed();
                 gold -= price;
                 report('SCRIPT_SHOP_BOUGHT', ++count);
             }

@@ -1,4 +1,5 @@
 {
+    "SCRIPT_INCOMPLETE":  "Not ready",
     "NAV_INVENTORY_BOXES":  "Open inventory boxes",
     "SCRIPT_OPTION_INCLUDEINVENTORYBOXES":  "Open inventory boxes",
     "SCRIPT_OPTION_EQUIPMENTBOXES":  "Equipment fragment boxes",

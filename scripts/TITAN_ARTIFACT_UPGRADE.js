@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     function upgradeCost(cost, inventory, user) {
         if (!cost || typeof cost !== 'object' || Array.isArray(cost) || !Object.keys(cost).length) return null;
         const entries = [];
@@ -58,6 +58,7 @@ async parameters => {
             const args = titan ? { titanId: best.unit.id, slotId: best.slot }
                 : skin ? { heroId: best.unit.id, skinId: best.slot } : { heroId: best.unit.id, slotId: best.slot };
             await gameApi.call(titan ? 'titanArtifactLevelUp' : skin ? 'heroSkinUpgrade' : 'heroArtifactLevelUp', args);
+            changed();
             for (const cost of best.cost) {
                 if (cost.id === null) cost.owner[cost.type] -= cost.amount;
                 else cost.owner[cost.type][cost.id] -= cost.amount;

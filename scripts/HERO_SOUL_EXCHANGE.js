@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function exchangeSoulStones(kind, report, token) {
         const titan = kind === 'titan';
         const inventory = await gameApi.call('inventoryGet');
@@ -13,6 +13,7 @@ async parameters => {
         const result = await gameApi.call(titan ? 'inventoryExchangeTitanStones' : 'inventoryExchangeStones');
         const coins = Number(result?.reward?.coin?.[titan ? 15 : 5]);
         if (!Number.isFinite(coins) || coins <= 0) throw new Error('SCRIPT_SOUL_EXCHANGE_INVALID');
+        changed();
         report('SCRIPT_SOUL_EXCHANGE_COINS', coins);
     }
     return ((s, r, t) => exchangeSoulStones('hero', r, t))(parameters, report, token, context);

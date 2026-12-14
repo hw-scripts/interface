@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function questRewards(settings, report, token, rewardFilter = reward => Boolean(reward && Object.keys(reward).length), collected = new Set(), unavailable = new Set()) {
         let passes;
         // Confirmed by Runner HAR: these quests can hold rewards while state is 1.

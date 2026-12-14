@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function openResources(kind, settings, report, token) {
         const limit = Number(settings.limit);
         if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('SCRIPT_RESOURCE_INVALID_LIMIT');
@@ -27,6 +27,7 @@ async parameters => {
             const amount = remaining >= 100 ? 100 : remaining > 10 ? 10 : 1;
             try {
                 await gameApi.call(config.rpc, { ...config.args, amount });
+                changed();
             } catch (error) {
                 if (kind === 'heroArtifact' && /(^|[:\\])NotEnough$/.test(String(error?.rpcErrorName ?? ''))) {
                     if (!opened) return 'SCRIPT_NOTHING_TO_COLLECT';

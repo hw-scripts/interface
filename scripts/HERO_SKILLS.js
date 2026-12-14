@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function upgradeHeroSkills(settings, report, token) {
         const ids = this.heroSkillOrder();
         const skillLibrary = theGame.lib?.skill;
@@ -32,6 +32,7 @@ async parameters => {
             }
             if (!choice || token.stopped) break;
             await gameApi.call('heroUpgradeSkill', { heroId: choice.heroId, skill: choice.tier });
+            changed();
             this.mutationRevision++; // A successful RPC can return null; the game confirms it by re-reading the hero.
             user = await this.refreshSkillPoints();
             if (token.stopped) return;

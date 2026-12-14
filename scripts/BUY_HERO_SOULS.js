@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function buyHeroSouls(report, token) {
         const inventory = await gameApi.call('inventoryGet');
         if (token.stopped) return;
@@ -16,6 +16,7 @@ async parameters => {
                 const entries = Object.entries(costs.coin);
                 if (!entries.length || entries.some(([id, value]) => !(Number(value) > 0) || !(Number(coins[id]) >= Number(value)))) continue;
                 await gameApi.call('shopBuy', { shopId, slot: slot.id, cost: slot.cost, reward: slot.reward });
+                changed();
                 for (const [id, value] of entries) coins[id] = Number(coins[id]) - Number(value);
                 report('SCRIPT_SHOP_BOUGHT', ++count);
             }

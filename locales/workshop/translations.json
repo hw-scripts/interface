@@ -1,4 +1,5 @@
 {
+    "SCRIPT_INCOMPLETE": { "en": "Not ready", "uk": "Не готово", "ru": "Не готово" },
     "NAV_INVENTORY_BOXES":  {
                                 "en":  "Open inventory boxes",
                                 "uk":  "Відкрити набори з інвентаря",

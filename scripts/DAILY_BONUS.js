@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function dailyBonus(token) {
         const { availableToday, availableVip, currentDay } = await gameApi.call('dailyBonusGetInfo');
         if (token.stopped) return;
@@ -16,6 +16,7 @@ async parameters => {
         await gameApi.call('dailyBonusFarm', {
             vip: availableVip && vipLevel >= Number(day.vipLevelDouble) ? 1 : 0
         });
+        changed();
         return 'SCRIPT_DAILY_BONUS_COLLECTED';
     }
     return ((settings, report, token) => dailyBonus(token))(parameters, report, token, context);

@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function availableRewardSource(section, action, report) {
         try { return await action(); }
         catch (error) {

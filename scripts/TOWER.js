@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function tower(settings, report, token) {
         let info = await gameApi.call('towerGetInfo');
         if (!info?.floor) throw new Error('SCRIPT_TOWER_UNAVAILABLE');

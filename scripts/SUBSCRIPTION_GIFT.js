@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function dailyFreeGift(kind, report, token, context = {}) {
         const claimed = context.dailyGifts ??= new Set();
         if (claimed.has(kind)) return 'SCRIPT_NOTHING_TO_COLLECT';
@@ -9,6 +9,7 @@ async parameters => {
         const available = subscription ? info?.dailyReward?.availableFarm : info?.available;
         if (!available) return 'SCRIPT_NOTHING_TO_COLLECT';
         await gameApi.call(subscription ? 'subscriptionFarm' : 'zeppelinGiftFarm');
+        changed();
         claimed.add(kind);
         report('SCRIPT_FREE_GIFT_COLLECTED');
     }

@@ -293,3 +293,12 @@ Interface 3.6.84: script names in manual and reference trees display localized n
 Interface 3.6.88: energy-box logs report opened boxes without claiming zero energy when the reward is an item; already obtained daily offers are skipped using freeRewardObtained; unavailable clan prestige is not retried within the same pass unless quests progress; duplicate titan arena reward checks within one arena run are skipped until a state-changing action. Other runs can still make an initial reward check because the captured status does not prove availability. Live validation pending; tests not run; Runner unchanged.
 
 01.12.2026, Interface 3.6.107: ?????????? ???? ??????? ?? ?????? ?????: ????? ? ????? ? ?????? ?????, ????? ? ?????? ????? 20, ???????? ? ?????? ????? 40; ??????? ??????? ?? ???? ????. ? ??? ?? ??????????, ????? ?? ???????????. Runner ?? ???????.
+
+
+Interface 3.7.67: restored InterfaceGameApi from commit 480d1c1 and connected manual execution and stop for TITAN_ARTIFACT_CHESTS. Current Runner uses consumable 55 and titanArtifactChestOpen with free: true; the existing script uses sequential 100/10/1 batches. Startup, autopilot and other scripts are not connected by this step. Tests were not run; game execution, request signing, cancellation and client synchronization remain unverified. Runner unchanged. Next: user verification of the manual sphere script.
+
+2026-12-14: spheres HAR records inventoryGet with 45 titan artifact spheres and nine successful titanArtifactChestOpen requests (4 x 10 and 5 x 1, free: true). The user reports that sphere count and rewards did not update in the game UI. Server-side opening is confirmed; client synchronization and stop handling remain unverified. Runner unchanged.
+
+Interface 3.7.70: enabled manual TITAN_SUMMONS using the existing sequential 100/10/1 script, coin 13 and titanUseSummonCircle (circleId 1, paid false), consistent with current Runner. Stop and change tracking are connected; tests and live game verification are outstanding. Client display synchronization is not implemented. Runner unchanged.
+
+Interface 3.7.71: manual script buttons now call the common runner and provide an execution context. Some scripts still depend on missing classes and former automation methods; they are not restored and will fail if invoked. Startup, autopilot, folders and restart remain unconnected. Tests and live verification are outstanding; Runner unchanged.

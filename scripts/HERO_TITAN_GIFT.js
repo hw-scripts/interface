@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function upgradeTitanGift(report, token) {
         const library = theGame.lib?.titanGift;
         if (!library) throw new Error('SCRIPT_LIBRARY_NOT_READY');
@@ -28,6 +28,7 @@ async parameters => {
                 if (!Number.isSafeInteger(gold) || gold < 0 || !Number.isSafeInteger(resource) || resource < 0) throw new Error('SCRIPT_API_ERROR');
                 if (gold < goldCost || resource < resourceCost) break;
                 await gameApi.call('heroTitanGiftLevelUp', { heroId: id });
+                changed();
                 this.mutationRevision++;
                 if (token.stopped) return;
                 const updated = await gameApi.call('heroGetAll');

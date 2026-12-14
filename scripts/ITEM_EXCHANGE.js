@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function exchangeItems(settings, report, token) {
         const input = String(settings.itemReserves ?? '').trim();
         if (!/^\d+(?:\D+\d+){6}$/.test(input)) throw new Error('SCRIPT_EXCHANGE_INVALID_RESERVES');
@@ -24,6 +24,7 @@ async parameters => {
                 target - (current - initial), 2000 - current, protectedItems);
             if (!(plan.activity > 0)) break;
             await gameApi.call('clanItemsForActivity', { items: plan.items });
+            changed();
             if (token.stopped) return;
             inventory = await gameApi.call('inventoryGet');
             clan = await gameApi.call('clanGetInfo');

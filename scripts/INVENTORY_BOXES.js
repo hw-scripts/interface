@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     function inventoryBoxes(library, inventory = { consumable: {} }) {
         const definitions = library?.inventoryItem?.consumable;
         if (!definitions || !library?.lootBox || !inventory?.consumable) throw new Error('SCRIPT_LIBRARY_NOT_READY');
@@ -70,6 +70,7 @@ async parameters => {
                     if (box.choice) args.playerRewardChoiceIndex = choice.index;
                     else args.recursive = true;
                     await gameApi.call('consumableUseLootBox', args);
+                    changed();
                     opened += choice.amount;
                     report('SCRIPT_RESOURCE_OPENED', opened);
                 }

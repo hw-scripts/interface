@@ -1,4 +1,4 @@
-async ({ report, token }) => {
+async ({ report, token, changed }) => {
         const result = await bridge.get('https://community.hero-wars.com/api/posts/published?page=1');
         if (token.stopped) return;
         const posts = result?.data;

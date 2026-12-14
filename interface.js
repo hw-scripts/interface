@@ -586,8 +586,102 @@
             };
         }
     }
+    class InterfaceGameApi {
+        constructor(original) {
+            this.original = original;
+            this.headers = null;
+            this.url = null;
+            this.requestId = 0;
+            this.pending = Promise.resolve();
+        }
+
+        observe(request) {
+            if (request.method?.toUpperCase() !== 'POST' || !/\/(api|rpc)\/$/.test(request.url)) return;
+            const headers = Object.fromEntries(Object.entries(request.request.headers)
+                .map(([name, value]) => [name.toLowerCase(), value]));
+            if (!headers['x-auth-token'] || !headers['x-auth-session-id']) return;
+            this.url = request.url;
+            this.headers = headers;
+            this.requestId = Math.max(this.requestId, Number(headers['x-request-id']) || 0);
+        }
+
+        static md5(text) {
+            const bytes = new TextEncoder().encode(text);
+            const buffer = new ArrayBuffer(Math.ceil((bytes.length + 9) / 64) * 64);
+            const padded = new Uint8Array(buffer);
+            padded.set(bytes);
+            padded[bytes.length] = 128;
+            const view = new DataView(buffer);
+            view.setUint32(buffer.byteLength - 8, (bytes.length * 8) >>> 0, true);
+            view.setUint32(buffer.byteLength - 4, Math.floor(bytes.length / 0x20000000), true);
+            const state = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+            const shifts = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+            for (let offset = 0; offset < buffer.byteLength; offset += 64) {
+                let [a, b, c, d] = state;
+                for (let i = 0; i < 64; i++) {
+                    const round = Math.floor(i / 16);
+                    const f = round === 0 ? (b & c) | (~b & d)
+                        : round === 1 ? (d & b) | (~d & c)
+                        : round === 2 ? b ^ c ^ d : c ^ (b | ~d);
+                    const g = round === 0 ? i : round === 1 ? (5 * i + 1) % 16
+                        : round === 2 ? (3 * i + 5) % 16 : (7 * i) % 16;
+                    const sum = (a + f + Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000)
+                        + view.getUint32(offset + g * 4, true)) | 0;
+                    const shift = shifts[round][i % 4];
+                    [a, b, c, d] = [d, (b + ((sum << shift) | (sum >>> (32 - shift)))) | 0, b, c];
+                }
+                [a, b, c, d].forEach((value, index) => { state[index] = (state[index] + value) | 0; });
+            }
+            return state.map(value => [0, 8, 16, 24]
+                .map(shift => ((value >>> shift) & 255).toString(16).padStart(2, '0')).join('')).join('');
+        }
+
+        call(name, args = {}, context = {}) {
+            const execute = () => this.send(name, args, context);
+            const result = this.pending.then(execute);
+            this.pending = result.catch(() => {});
+            return result;
+        }
+
+        async send(name, args, context = {}) {
+            if (!this.headers || !this.url) throw new Error('SCRIPT_API_NOT_READY');
+            const body = JSON.stringify({ calls: [{ name, args, ident: 'body',
+                context: { actionTs: Math.floor(performance.now()), ...context } }] });
+            const headers = { ...this.headers, 'x-request-id': String(++this.requestId) };
+            let signature = `${headers['x-request-id']}:${headers['x-auth-token']}:${headers['x-auth-session-id']}:${body}:LIBRARY-VERSION=1UNIQUE-SESSION-ID=${headers['x-env-unique-session-id']}`;
+            if (headers['x-env-unique-session-uuid']) signature += `UNIQUE-SESSION-UUID=${headers['x-env-unique-session-uuid']}`;
+            headers['x-auth-signature'] = InterfaceGameApi.md5(signature);
+            return new Promise((resolve, reject) => {
+                const xhr = new XMLHttpRequest();
+                const fail = (failure, response = null) => {
+                    failure.rpcMethod = name;
+                    failure.rpcRequest = JSON.parse(body);
+                    failure.rpcResponse = response;
+                    failure.httpStatus = xhr.status;
+                    reject(failure);
+                };
+                this.original.open.call(xhr, 'POST', this.url, true);
+                xhr.responseType = 'json';
+                xhr.timeout = 30000;
+                xhr.onerror = xhr.ontimeout = () => fail(new Error('SCRIPT_NETWORK_ERROR'));
+                xhr.onload = () => {
+                    const response = xhr.response;
+                    const result = response?.results?.find(item => item.ident === 'body');
+                    const error = response?.error || result?.error || result?.result?.error || result?.result?.response?.error;
+                    if (xhr.status !== 200 || error || !result?.result || !('response' in result.result)) {
+                        const failure = new Error(error?.description || error?.name || 'SCRIPT_API_ERROR');
+                        if (error?.name) failure.rpcErrorName = error.name;
+                        fail(failure, response);
+                    } else resolve(result.result.response);
+                };
+                for (const [key, value] of Object.entries(headers)) this.original.setRequestHeader.call(xhr, key, value);
+                this.original.send.call(xhr, body);
+            });
+        }
+    }
+
     const ajax = new AJAX();
-    const gameApi = null;
+    const gameApi = new InterfaceGameApi(ajax.original);
     ajax.gameApi = gameApi;
     //#endregion
 
@@ -1034,6 +1128,153 @@
     //#endregion
 
     //#region Account storage definition
+    class InterfaceTree {
+        constructor(nodes, scriptRegistry, { scriptNames = null, preserveScripts = false, updateFolderIds = false, onFolderIdChange = () => {} } = {}) {
+            Object.assign(this, { nodes, scriptRegistry, scriptNames, preserveScripts, updateFolderIds, onFolderIdChange });
+        }
+        get(path = []) {
+            if (!Array.isArray(path))
+                throw new TypeError('Invalid tree or path');
+            let node = this.nodes();
+            for (const index of path) {
+                const children = Array.isArray(node) ? node : node?.children;
+                if (!Array.isArray(children) || !Number.isInteger(index) || index < 0 || index >= children.length)
+                    throw new RangeError('Invalid tree path');
+                node = children[index];
+            }
+            return node;
+        }
+        add(parentPath, node, index) {
+            const parent = this.get(parentPath);
+            const children = Array.isArray(parent) ? parent : parent?.children;
+            if (!Array.isArray(children)) throw new TypeError('Parent is not a folder');
+            if (!node || typeof node !== 'object' || Array.isArray(node)) throw new TypeError('Invalid node');
+            if (index === undefined) index = children.length;
+            if (!Number.isInteger(index) || index < 0 || index > children.length) throw new RangeError('Invalid position');
+            const copy = JSON.parse(JSON.stringify(node));
+            const names = new Set();
+            const checkScripts = item => {
+                if (Array.isArray(item.children)) {
+                    for (const child of item.children) checkScripts(child);
+                } else if (typeof item.scriptName === 'string') {
+                    if (!this.scriptRegistry.has(item.scriptName)) throw new RangeError('Script not found in registry');
+                    if (names.has(item.scriptName) || (this.scriptNames ? this.scriptNames.has(item.scriptName) : this.findScript(item.scriptName)))
+                        throw new RangeError('Script already exists in tree');
+                    names.add(item.scriptName);
+                }
+            };
+            checkScripts(copy);
+            const identifyFolders = item => {
+                if (!Array.isArray(item.children)) return;
+                item.id ??= crypto.randomUUID();
+                for (const child of item.children) identifyFolders(child);
+            };
+            identifyFolders(copy);
+            children.splice(index, 0, copy);
+            if (this.scriptNames) for (const name of names) this.scriptNames.add(name);
+            this.changeFolders(parentPath);
+        }
+        remove(path) {
+            if (!Array.isArray(path) || !path.length) throw new RangeError('Cannot remove tree root');
+            const node = this.get(path);
+            if (this.preserveScripts && !Array.isArray(node.children) && node.scriptName)
+                throw new RangeError('Cannot remove script from script tree');
+            const parent = this.get(path.slice(0, -1));
+            (Array.isArray(parent) ? parent : parent.children).splice(path[path.length - 1], 1);
+            if (this.scriptNames) {
+                const removeNames = item => {
+                    if (Array.isArray(item.children)) item.children.forEach(removeNames);
+                    else if (item.scriptName) this.scriptNames.delete(item.scriptName);
+                };
+                removeNames(node);
+            }
+            if (this.preserveScripts && Array.isArray(node.children)) {
+                const scripts = [];
+                const collect = nodes => {
+                    for (const child of nodes) {
+                        if (Array.isArray(child.children)) collect(child.children);
+                        else if (child.scriptName) scripts.push(child);
+                    }
+                };
+                collect(node.children);
+                this.get().push(...scripts);
+            }
+            this.changeFolders(path.slice(0, -1));
+            return node;
+        }
+        move(path, parentPath, index) {
+            if (!Array.isArray(path) || !path.length || !Array.isArray(parentPath)) throw new RangeError('Invalid tree path');
+            if (parentPath.length >= path.length && path.every((part, i) => parentPath[i] === part))
+                throw new RangeError('Cannot move a node into itself');
+            const node = this.get(path);
+            const source = this.get(path.slice(0, -1));
+            const destination = this.get(parentPath);
+            const from = Array.isArray(source) ? source : source.children;
+            const to = Array.isArray(destination) ? destination : destination?.children;
+            if (!Array.isArray(to)) throw new TypeError('Parent is not a folder');
+            if (index === undefined) index = to.length;
+            if (!Number.isInteger(index) || index < 0 || index > to.length) throw new RangeError('Invalid position');
+            const affected = [];
+            if (this.updateFolderIds) {
+                for (const folderPath of [path.slice(0, -1), parentPath])
+                    for (let length = 1; length <= folderPath.length; length++)
+                        affected.push(this.get(folderPath.slice(0, length)));
+            }
+            const oldIndex = path[path.length - 1];
+            from.splice(oldIndex, 1);
+            if (from === to && oldIndex < index) index--;
+            to.splice(index, 0, node);
+            for (const folder of new Set(affected)) this.changeFolderId(folder);
+        }
+        rename(path, name) {
+            const node = this.get(path);
+            if (!Array.isArray(node?.children) || typeof name !== 'string') throw new TypeError('Invalid folder or name');
+            node.name = name;
+            this.changeFolders(path);
+        }
+        changeFolders(path) {
+            if (!this.updateFolderIds) return;
+            for (let length = 1; length <= path.length; length++) {
+                const folder = this.get(path.slice(0, length));
+                if (Array.isArray(folder?.children)) this.changeFolderId(folder);
+            }
+        }
+        changeFolderId(folder) {
+            this.onFolderIdChange(folder);
+        }
+        findScript(scriptName) {
+            const find = nodes => {
+                for (const node of nodes) {
+                    if (node.scriptName === scriptName) return node;
+                    if (Array.isArray(node.children)) {
+                        const found = find(node.children);
+                        if (found) return found;
+                    }
+                }
+            };
+            return find(this.get());
+        }
+        setParam(scriptName, param, value) {
+            const node = this.findScript(scriptName);
+            if (!node) throw new RangeError('Script not found');
+            node.params ??= {};
+            node.params[param] = value;
+            if (this.updateFolderIds) {
+                const visit = (nodes, path = []) => {
+                    for (let i = 0; i < nodes.length; i++) {
+                        if (nodes[i] === node) return path;
+                        if (Array.isArray(nodes[i].children)) {
+                            const found = visit(nodes[i].children, [...path, i]);
+                            if (found) return found;
+                        }
+                    }
+                };
+                const path = visit(this.get());
+                if (path) this.changeFolders(path);
+            }
+        }
+    }
+
     class UserStorage {
         constructor(userId, scriptRegistry) {
             this.prefix = `${manifest.name}:${userId ?? 'default'}:`;
@@ -1095,6 +1336,26 @@
                 });
                 if (initialize || changed) this.markDirty(name);
             }
+            this.trees = {};
+            for (const name of ['scriptTree', 'startTree', 'autoTree']) {
+                this.trees[name] = new InterfaceTree(() => this[name], scriptRegistry, {
+                    scriptNames: this.treeScripts[name] ?? null,
+                    preserveScripts: name === 'scriptTree',
+                    updateFolderIds: name !== 'scriptTree',
+                    onFolderIdChange: folder => {
+                        const oldId = folder.id;
+                        const wasOpen = treeOpen.delete(`${name}:${oldId}`);
+                        folder.id = crypto.randomUUID();
+                        const restart = this.getTree(name).findScript('RESTART');
+                        const selected = restart?.params?.scripts;
+                        if (Array.isArray(selected)) {
+                            const index = selected.indexOf(`folder:${oldId}`);
+                            if (index !== -1) selected[index] = `folder:${folder.id}`;
+                        }
+                        if (wasOpen) treeOpen.add(`${name}:${folder.id}`);
+                    }
+                });
+            }
         }
         observe(name, value) {
             const cache = new WeakMap();
@@ -1140,129 +1401,18 @@
         settingSet(key, value) {
             this.settings[key] = value;
         }
-        treeGet(tree, path = []) {
-            if (!['scriptTree', 'startTree', 'autoTree'].includes(tree) || !Array.isArray(path))
-                throw new TypeError('Invalid tree or path');
-            let node = this[tree];
-            for (const index of path) {
-                const children = Array.isArray(node) ? node : node?.children;
-                if (!Array.isArray(children) || !Number.isInteger(index) || index < 0 || index >= children.length)
-                    throw new RangeError('Invalid tree path');
-                node = children[index];
-            }
-            return node;
-        }
-        treeAdd(tree, parentPath, node, index) {
-            const parent = this.treeGet(tree, parentPath);
-            const children = Array.isArray(parent) ? parent : parent?.children;
-            if (!Array.isArray(children)) throw new TypeError('Parent is not a folder');
-            if (!node || typeof node !== 'object' || Array.isArray(node)) throw new TypeError('Invalid node');
-            if (index === undefined) index = children.length;
-            if (!Number.isInteger(index) || index < 0 || index > children.length) throw new RangeError('Invalid position');
-            const copy = JSON.parse(JSON.stringify(node));
-            const names = new Set();
-            const checkScripts = item => {
-                if (Array.isArray(item.children)) {
-                    for (const child of item.children) checkScripts(child);
-                } else if (typeof item.scriptName === 'string') {
-                    if (!this.scriptRegistry.has(item.scriptName)) throw new RangeError('Script not found in registry');
-                    if (names.has(item.scriptName) || (this.treeScripts[tree] ? this.treeScripts[tree].has(item.scriptName) : this.treeFindScript(tree, item.scriptName)))
-                        throw new RangeError('Script already exists in tree');
-                    names.add(item.scriptName);
-                }
-            };
-            checkScripts(copy);
-            const identifyFolders = item => {
-                if (!Array.isArray(item.children)) return;
-                item.id ??= crypto.randomUUID();
-                for (const child of item.children) identifyFolders(child);
-            };
-            identifyFolders(copy);
-            children.splice(index, 0, copy);
-            if (this.treeScripts[tree]) for (const name of names) this.treeScripts[tree].add(name);
-            this.treeChangeFolders(tree, parentPath);
-        }
-        treeRemove(tree, path) {
-            if (!Array.isArray(path) || !path.length) throw new RangeError('Cannot remove tree root');
-            const node = this.treeGet(tree, path);
-            if (tree === 'scriptTree' && !Array.isArray(node.children) && node.scriptName)
-                throw new RangeError('Cannot remove script from script tree');
-            const parent = this.treeGet(tree, path.slice(0, -1));
-            (Array.isArray(parent) ? parent : parent.children).splice(path[path.length - 1], 1);
-            if (this.treeScripts[tree]) {
-                const removeNames = item => {
-                    if (Array.isArray(item.children)) item.children.forEach(removeNames);
-                    else if (item.scriptName) this.treeScripts[tree].delete(item.scriptName);
-                };
-                removeNames(node);
-            }
-            if (tree === 'scriptTree' && Array.isArray(node.children)) {
-                const scripts = [];
-                const collect = nodes => {
-                    for (const child of nodes) {
-                        if (Array.isArray(child.children)) collect(child.children);
-                        else if (child.scriptName) scripts.push(child);
-                    }
-                };
-                collect(node.children);
-                this.treeGet(tree).push(...scripts);
-            }
-            this.treeChangeFolders(tree, path.slice(0, -1));
-            return node;
-        }
-        treeMove(tree, path, parentPath, index) {
-            if (!Array.isArray(path) || !path.length || !Array.isArray(parentPath)) throw new RangeError('Invalid tree path');
-            if (parentPath.length >= path.length && path.every((part, i) => parentPath[i] === part))
-                throw new RangeError('Cannot move a node into itself');
-            const node = this.treeGet(tree, path);
-            const source = this.treeGet(tree, path.slice(0, -1));
-            const destination = this.treeGet(tree, parentPath);
-            const from = Array.isArray(source) ? source : source.children;
-            const to = Array.isArray(destination) ? destination : destination?.children;
-            if (!Array.isArray(to)) throw new TypeError('Parent is not a folder');
-            if (index === undefined) index = to.length;
-            if (!Number.isInteger(index) || index < 0 || index > to.length) throw new RangeError('Invalid position');
-            const affected = [];
-            if (tree === 'startTree' || tree === 'autoTree') {
-                for (const folderPath of [path.slice(0, -1), parentPath])
-                    for (let length = 1; length <= folderPath.length; length++)
-                        affected.push(this.treeGet(tree, folderPath.slice(0, length)));
-            }
-            const oldIndex = path[path.length - 1];
-            from.splice(oldIndex, 1);
-            if (from === to && oldIndex < index) index--;
-            to.splice(index, 0, node);
-            for (const folder of new Set(affected)) this.treeChangeFolderId(tree, folder);
-        }
-        treeRename(tree, path, name) {
-            const node = this.treeGet(tree, path);
-            if (!Array.isArray(node?.children) || typeof name !== 'string') throw new TypeError('Invalid folder or name');
-            node.name = name;
-            this.treeChangeFolders(tree, path);
-        }
-        treeChangeFolders(tree, path) {
-            if (tree !== 'startTree' && tree !== 'autoTree') return;
-            for (let length = 1; length <= path.length; length++) {
-                const folder = this.treeGet(tree, path.slice(0, length));
-                if (Array.isArray(folder?.children)) this.treeChangeFolderId(tree, folder);
-            }
-        }
-        treeChangeFolderId(tree, folder) {
-            const wasOpen = treeOpen.delete(`${tree}:${folder.id}`);
-            folder.id = crypto.randomUUID();
-            if (wasOpen) treeOpen.add(`${tree}:${folder.id}`);
-        }
-        treeFindScript(tree, scriptName) {
-            const find = nodes => {
-                for (const node of nodes) {
-                    if (node.scriptName === scriptName) return node;
-                    if (Array.isArray(node.children)) {
-                        const found = find(node.children);
-                        if (found) return found;
-                    }
-                }
-            };
-            return find(this.treeGet(tree));
+        treeGet(tree, path = []) { return this.getTree(tree).get(path); }
+        treeAdd(tree, parentPath, node, index) { return this.getTree(tree).add(parentPath, node, index); }
+        treeRemove(tree, path) { return this.getTree(tree).remove(path); }
+        treeMove(tree, path, parentPath, index) { return this.getTree(tree).move(path, parentPath, index); }
+        treeRename(tree, path, name) { return this.getTree(tree).rename(path, name); }
+        treeChangeFolders(tree, path) { return this.getTree(tree).changeFolders(path); }
+        treeFindScript(tree, scriptName) { return this.getTree(tree).findScript(scriptName); }
+        treeSetParam(tree, scriptName, param, value) { return this.getTree(tree).setParam(scriptName, param, value); }
+        getTree(name) {
+            const tree = this.trees[name];
+            if (!tree) throw new TypeError('Invalid tree or path');
+            return tree;
         }
         scriptGet(scriptName, param) {
             const params = this.treeFindScript('scriptTree', scriptName)?.params;
@@ -1273,25 +1423,6 @@
         startSet(scriptName, param, value) { this.treeSetParam('startTree', scriptName, param, value); }
         autoGet(scriptName, param) { return this.treeFindScript('autoTree', scriptName)?.params?.[param]; }
         autoSet(scriptName, param, value) { this.treeSetParam('autoTree', scriptName, param, value); }
-        treeSetParam(tree, scriptName, param, value) {
-            const node = this.treeFindScript(tree, scriptName);
-            if (!node) throw new RangeError('Script not found');
-            node.params ??= {};
-            node.params[param] = value;
-            if (tree === 'startTree' || tree === 'autoTree') {
-                const visit = (nodes, path = []) => {
-                    for (let i = 0; i < nodes.length; i++) {
-                        if (nodes[i] === node) return path;
-                        if (Array.isArray(nodes[i].children)) {
-                            const found = visit(nodes[i].children, [...path, i]);
-                            if (found) return found;
-                        }
-                    }
-                };
-                const path = visit(this.treeGet(tree));
-                if (path) this.treeChangeFolders(tree, path);
-            }
-        }
         getItem(key) {
             return localStorage.getItem(this.prefix + key);
         }
@@ -1427,24 +1558,41 @@
     //#endregion
 
     //#region Script registration
+    class InterfaceChanges {
+        constructor() {
+            this.scripts = new Set();
+        }
+
+        add(scriptName) {
+            this.scripts.add(scriptName);
+        }
+
+        has(scriptName) {
+            return this.scripts.has(scriptName);
+        }
+    }
+
+    const changes = new InterfaceChanges();
+
     class InterfaceScript {
         static registry = new Map();
 
         static register(scriptName, scriptParameter, scriptFunction) {
-            this.registry.set(scriptName, new InterfaceScript(scriptParameter, scriptFunction));
+            this.registry.set(scriptName, new InterfaceScript(scriptName, scriptParameter, scriptFunction));
         }
 
         static getScript(name) {
             return this.registry.get(name);
         }
 
-        constructor(parameter, lambda) {
+        constructor(name, parameter, lambda) {
+            this.name = name;
             this.parameter = parameter;
             this.lambda = lambda;
         }
 
         run(ownParameters = {}) {
-            return this.lambda({ ...this.parameter, ...ownParameters });
+            return this.lambda({ ...this.parameter, ...ownParameters, changed: () => changes.add(this.name) });
         }
     }
 
@@ -1873,7 +2021,22 @@
     function onRemoveTreeItem(event) {
         const item = treeItem(event.currentTarget);
         if (!item) return;
-        userStorage.treeRemove(item.tree, item.path);
+        const removed = userStorage.treeRemove(item.tree, item.path);
+        if (item.tree === 'scriptTree' && Array.isArray(removed.children)) {
+            const restartPath = treePath(item.tree, 'RESTART');
+            if (restartPath?.length === 1) {
+                const restart = userStorage.treeGet(item.tree, restartPath);
+                const selected = new Set(Array.isArray(restart.params?.scripts) ? restart.params.scripts : []);
+                const selectScripts = nodes => {
+                    for (const node of nodes) {
+                        if (Array.isArray(node.children)) selectScripts(node.children);
+                        else if (node.scriptName && node.scriptName !== 'RESTART') selected.add(`script:${node.scriptName}`);
+                    }
+                };
+                selectScripts(removed.children);
+                userStorage.treeSetParam(item.tree, 'RESTART', 'scripts', [...selected]);
+            }
+        }
         refreshTree(item.tree);
     }
 
@@ -1969,7 +2132,93 @@
         refreshTree(tree);
     }
 
-    let scriptSettings = { tree: '', name: '', entries: [] };
+    const incompleteScripts = new Set([
+        'ADVENTURE', 'ADVENTURE_RAID', 'ADVENTURE_SOLO', 'ASGARD_MINIONS',
+        'BOSS', 'CAMPAIGN', 'CLAN_DUNGEON', 'ENERGY_BOXES', 'HERO_SKILLS',
+        'HERO_TITAN_GIFT', 'HERO_UPGRADE', 'HERO_XP', 'NEW_YEAR_GIFTS',
+        'RESTART', 'SOUL_ATRIUM_REFILL', 'SOUL_ATRIUM_REWARDS', 'SOUL_ATRIUM_SUMMON',
+        'TITAN_ARENA', 'TITAN_ARENA_REWARDS', 'TOWER'
+    ]);
+
+    let activeManualScript = null;
+
+    async function onManualScriptRun(event) {
+        const button = event.currentTarget;
+        const item = treeItem(button);
+        if (!item || item.tree !== 'scriptTree' || !item.node.scriptName) return;
+        if (activeManualScript) {
+            if (activeManualScript.name !== item.node.scriptName) return;
+            activeManualScript.stopped = true;
+            button.title = I18N('SCRIPT_STOPPING');
+            return;
+        }
+        const token = { stopped: false, name: item.node.scriptName };
+        activeManualScript = token;
+        button.textContent = String.fromCodePoint(9632);
+        button.title = I18N('SCRIPT_STOP');
+        const section = item.node.scriptName;
+        executionLog.start(section, I18N(`NAV_${section}`));
+        const report = (key, value) => {
+            const text = `${I18N(key)}${value === undefined ? '' : `: ${value}`}`;
+            currentLog.write(text);
+            messageLog.write(text);
+            executionLog.write(section, key, text);
+        };
+        try {
+            const result = await InterfaceScript.getScript(section).run({ ...item.node.params, report, token, context: {} });
+            if (token.stopped) report('SCRIPT_STOPPED');
+            else if (result) report(result);
+        } catch (error) {
+            console.error('Script execution failed:', error);
+            const text = error?.message?.startsWith('SCRIPT_') ? I18N(error.message) : String(error?.message ?? error);
+            currentLog.write(text);
+            messageLog.write(text);
+            executionLog.write(section, 'error', text);
+        } finally {
+            activeManualScript = null;
+            button.textContent = String.fromCodePoint(9654);
+            button.title = I18N('SCRIPT_RUN_CONFIGURED');
+        }
+    }
+
+    let scriptSettings = { tree: '', name: '', entries: [], restartTree: null };
+
+    function restartNodes(nodes) {
+        return nodes.flatMap(node => {
+            if (Array.isArray(node.children)) return [{ id: node.id, name: node.name, children: restartNodes(node.children) }];
+            return node.scriptName && node.scriptName !== 'RESTART' ? [{ scriptName: node.scriptName }] : [];
+        });
+    }
+
+    function restartNodeKey(node) {
+        return node.scriptName ? `script:${node.scriptName}` : `folder:${node.id}`;
+    }
+
+    function onRestartSelectionChange(event) {
+        const selected = scriptSettings.restartSelected;
+        const key = event.currentTarget.value;
+        if (event.currentTarget.checked) {
+            selected.add(key);
+            const selectDescendants = nodes => {
+                for (const node of nodes) {
+                    if (restartNodeKey(node) === key && node.children) {
+                        const selectAll = children => {
+                            for (const child of children) {
+                                selected.add(restartNodeKey(child));
+                                if (child.children) selectAll(child.children);
+                            }
+                        };
+                        selectAll(node.children);
+                        return true;
+                    }
+                    if (node.children && selectDescendants(node.children)) return true;
+                }
+                return false;
+            };
+            selectDescendants(scriptSettings.restartTree.get());
+        } else selected.delete(key);
+        document.getElementById('restartSettingsTree').refresh();
+    }
 
     function onScriptConfigure(event) {
         const item = treeItem(event.currentTarget);
@@ -1980,7 +2229,14 @@
         scriptSettings = {
             tree: item.tree,
             name: item.node.scriptName,
-            entries: Object.entries(script.parameter).map(([name, initial]) => ({
+            restartTree: item.node.scriptName === 'RESTART'
+                ? new InterfaceTree(() => restartNodes((() => {
+                    const parent = userStorage.treeGet(item.tree, item.path.slice(0, -1));
+                    return Array.isArray(parent) ? parent : parent.children;
+                })()), InterfaceScript.registry)
+                : null,
+            restartSelected: new Set(Array.isArray(saved.scripts) ? saved.scripts : []),
+            entries: Object.entries(script.parameter).filter(([name]) => item.node.scriptName !== 'RESTART' || name !== 'scripts').map(([name, initial]) => ({
                 name,
                 type: typeof initial,
                 value: saved[name] ?? initial,
@@ -1995,6 +2251,9 @@
         };
         document.getElementById('scriptSettingsTitle').textContent = `${I18N(`NAV_${scriptSettings.name}`)} — ${I18N('SCRIPT_CONFIGURE')}`;
         document.getElementById('scriptSettingsFields').refresh();
+        document.getElementById('scriptSettings').classList.toggle('interface-restart-settings', !!scriptSettings.restartTree);
+        document.getElementById('restartSettingsTree').hidden = !scriptSettings.restartTree;
+        document.getElementById('restartSettingsTree').refresh();
         document.getElementById('interfaceLog').hidden = false;
         for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
             panel.hidden = panel.id !== 'scriptSettings';
@@ -2014,6 +2273,17 @@
                 try { value = JSON.parse(value); } catch { return; }
             }
             values.push([entry.name, value]);
+        }
+        if (scriptSettings.restartTree) {
+            const keys = new Set();
+            const collect = nodes => {
+                for (const node of nodes) {
+                    keys.add(restartNodeKey(node));
+                    if (node.children) collect(node.children);
+                }
+            };
+            collect(scriptSettings.restartTree.get());
+            values.push(['scripts', [...scriptSettings.restartSelected].filter(key => keys.has(key))]);
         }
         for (const [name, value] of values)
             userStorage.treeSetParam(scriptSettings.tree, scriptSettings.name, name, value);
@@ -2298,6 +2568,13 @@
     .interface-panel .interface-confirm { background: #28783c; }
     .interface-panel .interface-cancel { background: #a33333; }
     .interface-panel .interface-panel-body { overflow-y: auto; min-height: 0; padding: 10px 12px; }
+    #scriptSettings.interface-restart-settings .interface-panel-body { display: flex; flex: 1; flex-direction: column; overflow: hidden; }
+    #scriptSettings.interface-restart-settings #scriptSettingsFields { flex: none; }
+    #scriptSettings.interface-restart-settings #restartSettingsTree { flex: 1; min-height: 0; overflow-y: auto; }
+    #restartSettingsTree, #restartSettingsTree ul { list-style: none; margin: 0; padding-left: 0; }
+    #restartSettingsTree ul { margin-left: 16px; padding-left: 8px; border-left: 1px solid #d9bd7b; }
+    #restartSettingsTree .restart-folder > label { font-weight: 600; }
+    #restartSettingsTree .restart-folder > label .restart-name::before { content: "\\1F4C1 "; }
     .interface-panel .interface-setting { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
     .interface-panel input, .interface-panel select, .interface-panel .interface-script-picker { font: inherit; }
     .interface-panel input[type="number"] { width: 80px; }
@@ -2383,13 +2660,19 @@
         <div case="item.node.scriptName">
             <input type="checkbox" checked="{{ item.tree === 'scriptTree' ? item.node.params?.enabled === true : item.node.enabled !== false }}" onchange="{{ onScriptEnabledChange }}">
             <input type="number" min="0" name="{{ 'interval:' + item.node.scriptName }}" value="{{ autopilotDraft.intervals[item.node.scriptName] ?? 5 }}" title="{{ I18N('AUTOPILOT_INTERVAL') }}" oninput="{{ onAutopilotChange }}" hidden="{{ item.tree !== 'autoTree' || item.depth !== 0 }}">
-            <span class="interface-script-name">{{ I18N('NAV_' + item.node.scriptName) }}<span class="interface-script-status"></span></span>
+            <span class="interface-script-name">{{ I18N('NAV_' + item.node.scriptName) }}<span class="interface-script-status">{{ incompleteScripts.has(item.node.scriptName) ? " (" + I18N("SCRIPT_INCOMPLETE") + ")" : "" }}</span></span>
             <div class="interface-script-actions">
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onScriptConfigure }}" hidden="{{ Object.keys(InterfaceScript.getScript(item.node.scriptName).parameter).length === 0 }}">&#9881;</button>
-                <button type="button" class="interface-tree-icon interface-run" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
+                <button type="button" class="interface-tree-icon interface-run" onclick="{{ onManualScriptRun }}" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_REFERENCE') }}" onclick="{{ onRemoveTreeItem }}" hidden="{{ item.tree === 'scriptTree' }}">&#10005;</button>
             </div>
         </div>
+    </li>
+</template>
+<template id="restartNode" parameter="node">
+    <li class="{{ node.children ? 'restart-folder' : 'restart-script' }}">
+        <label><input type="checkbox" value="{{ restartNodeKey(node) }}" checked="{{ scriptSettings.restartSelected.has(restartNodeKey(node)) }}" onchange="{{ onRestartSelectionChange }}"><span class="restart-name">{{ node.scriptName ? I18N('NAV_' + node.scriptName) : (node.name || I18N('SCRIPT_SEQUENCE_NAME')) }}</span></label>
+        <ul hidden="{{ !node.children || !scriptSettings.restartSelected.has(restartNodeKey(node)) }}" forEach="child of node.children || []" template="restartNode(child)"></ul>
     </li>
 </template>
 <template id="pickerNode" parameter="item">
@@ -2495,12 +2778,15 @@
             <button type="submit" class="interface-tree-icon interface-confirm" title="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button>
             <button type="button" class="interface-tree-icon interface-cancel" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onScriptSettingsCancel }}">&#10005;</button>
         </div>
-        <div id="scriptSettingsFields" class="interface-panel-body" forEach="entry of scriptSettings.entries">
+        <div class="interface-panel-body">
+        <div id="scriptSettingsFields" forEach="entry of scriptSettings.entries">
             <label class="interface-setting" switch="input">
                 <input case="entry.type === 'boolean'" type="checkbox" name="{{ entry.name }}" checked="{{ entry.value }}">
                 <input case="entry.type !== 'boolean'" type="{{ entry.type === 'number' ? 'number' : 'text' }}" name="{{ entry.name }}" min="{{ entry.min }}" step="1" value="{{ entry.type === 'object' ? JSON.stringify(entry.value) : entry.value }}">
                 <span>{{ I18N(entry.label) }}</span>
             </label>
+        </div>
+        <ul id="restartSettingsTree" class="interface-script-picker" hidden="{{ !scriptSettings.restartTree }}" forEach="node of scriptSettings.restartTree?.get() || []" template="restartNode(node)"></ul>
         </div>
     </form>
         </section>

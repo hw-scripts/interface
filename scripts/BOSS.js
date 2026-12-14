@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     function canPatron(pet, heroId) {
         const unlockColor = Number(theGame.lib?.rule?.petFavorUnlockColor);
         const definition = theGame.lib?.pet?.[pet?.id];

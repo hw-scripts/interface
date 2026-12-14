@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function freeOfferStages(report, token, context = {}) {
         const claimed = context.offerStages ??= new Set();
         const offers = await gameApi.call('specialOffer_getAll');
@@ -13,6 +13,7 @@ async parameters => {
                 if (token.stopped) return;
                 if (!stage || stage.billingId) break;
                 await gameApi.call('specialOffer_farmReward', { offerId: offer.id });
+                changed();
                 report('SCRIPT_STAGE_OFFERS_COLLECTED', ++count);
             }
         }

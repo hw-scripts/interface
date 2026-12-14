@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function expeditions(settings, report, token) {
         const slots = theGame.lib?.expedition?.slot;
         if (!slots) throw new Error('SCRIPT_LIBRARY_NOT_READY');
@@ -10,6 +10,7 @@ async parameters => {
                 if (slots[expedition.slotId]?.type === 'video') continue;
                 if (expedition.status == 2 && expedition.endTime && Date.now() / 1000 > expedition.endTime) {
                     await gameApi.call('expeditionFarm', { expeditionId: expedition.id });
+                    changed();
                     report('SCRIPT_EXPEDITION_COLLECTED', expedition.id);
                 }
             }
@@ -37,6 +38,7 @@ async parameters => {
             if (selected.length !== 5 || selected.reduce((sum, hero) => sum + hero.power, 0) < expedition.power) continue;
             const ids = selected.map(hero => hero.id);
             await gameApi.call('expeditionSendHeroes', { expeditionId: expedition.id, heroes: ids });
+            changed();
             available = available.filter(hero => !ids.includes(hero.id));
             report('SCRIPT_EXPEDITION_SENT', expedition.id);
         }

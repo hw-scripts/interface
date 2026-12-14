@@ -1,5 +1,5 @@
 async parameters => {
-    const { report, token, context } = parameters;
+    const { report, token, context, changed } = parameters;
     async function battlePassRewards(report, token, context = {}) {
         const claimed = context.battlePassRewards ??= new Set();
         const definitions = theGame.lib?.battlePass?.level;
@@ -35,6 +35,7 @@ async parameters => {
                     const args = { level: number, free };
                     if (!pass.regular) args.id = pass.id;
                     await gameApi.call('battlePass_farmReward', args);
+                    changed();
                     claimed.add(claimKey);
                     report('SCRIPT_BATTLE_PASS_COLLECTED', ++count);
                 }
