@@ -1561,10 +1561,12 @@
     class InterfaceChanges {
         constructor() {
             this.scripts = new Set();
+            this.revision = 0;
         }
 
         add(scriptName) {
             this.scripts.add(scriptName);
+            this.revision++;
         }
 
         has(scriptName) {
@@ -1884,6 +1886,8 @@
         if (!Number.isFinite(autopilotDraft.idleMinutes) || autopilotDraft.idleMinutes < 5) return;
         if (Object.values(autopilotDraft.intervals).some(value => !Number.isFinite(Number(value)) || Number(value) < 0)) return;
         userStorage.set('autopilotSettings', JSON.stringify(autopilotDraft));
+        automaticPaused = false;
+        scheduleAutopilot();
         onPanelClose(event);
     }
 
@@ -2142,21 +2146,20 @@
 
     let activeManualScript = null;
 
-    async function onManualScriptRun(event) {
-        const button = event.currentTarget;
-        const item = treeItem(button);
-        if (!item || item.tree !== 'scriptTree' || !item.node.scriptName) return;
-        if (activeManualScript) {
-            if (activeManualScript.name !== item.node.scriptName) return;
-            activeManualScript.stopped = true;
-            button.title = I18N('SCRIPT_STOPPING');
-            return;
+    async function runManualNodes(nodes, token, context, tree = 'scriptTree') {
+        for (const node of nodes) {
+            if (token.stopped) return;
+            if (Array.isArray(node.children)) {
+                if (node.enabled !== false) await runManualNodes(node.children, token, context, tree);
+                continue;
+            }
+            if (!node.scriptName || (tree === 'scriptTree' ? node.params?.enabled !== true : node.enabled === false)) continue;
+            await runManualNode(node, token, context, tree);
         }
-        const token = { stopped: false, name: item.node.scriptName };
-        activeManualScript = token;
-        button.textContent = String.fromCodePoint(9632);
-        button.title = I18N('SCRIPT_STOP');
-        const section = item.node.scriptName;
+    }
+
+    async function runManualNode(node, token, context, tree = 'scriptTree') {
+        const section = node.scriptName;
         executionLog.start(section, I18N(`NAV_${section}`));
         const report = (key, value) => {
             const text = `${I18N(key)}${value === undefined ? '' : `: ${value}`}`;
@@ -2165,7 +2168,14 @@
             executionLog.write(section, key, text);
         };
         try {
-            const result = await InterfaceScript.getScript(section).run({ ...item.node.params, report, token, context: {} });
+            let scriptContext = context;
+            if (section === 'RESTART') {
+                const path = treePath(tree, section);
+                const parent = path && userStorage.treeGet(tree, path.slice(0, -1));
+                const siblings = Array.isArray(parent) ? parent : parent?.children;
+                scriptContext = { ...context, restartNodes: restartNodes(siblings ?? []) };
+            }
+            const result = await InterfaceScript.getScript(section).run({ ...(tree === 'scriptTree' ? {} : userStorage.scriptGet(section)), ...node.params, report, token, context: scriptContext });
             if (token.stopped) report('SCRIPT_STOPPED');
             else if (result) report(result);
         } catch (error) {
@@ -2174,11 +2184,148 @@
             currentLog.write(text);
             messageLog.write(text);
             executionLog.write(section, 'error', text);
+        }
+    }
+
+    async function onManualScriptRun(event) {
+        const button = event.currentTarget;
+        const item = treeItem(button);
+        if (!item || !item.node.scriptName) return;
+        await runManualSelection(button, `${item.tree}:script:${item.node.scriptName}`, token => runManualNode(item.node, token, {}, item.tree));
+    }
+
+    async function onManualFolderRun(event) {
+        const button = event.currentTarget;
+        const item = treeItem(button);
+        if (!item || !Array.isArray(item.node.children)) return;
+        await runManualSelection(button, `${item.tree}:folder:${item.node.id}`, token => runManualNodes(item.node.children, token, {}, item.tree));
+    }
+
+    async function onManualAllRun(event) {
+        await runManualSelection(event.currentTarget, 'all', token => runManualNodes(userStorage.scriptTree, token, {}));
+    }
+
+    async function runManualSelection(button, name, execute) {
+        if (activeManualScript) {
+            if (activeManualScript.name !== name) return;
+            activeManualScript.stopped = true;
+            button.title = I18N('SCRIPT_STOPPING');
+            return;
+        }
+        const token = { stopped: false, name };
+        activeManualScript = token;
+        button.textContent = String.fromCodePoint(9632);
+        button.title = I18N('SCRIPT_STOP');
+        try {
+            await execute(token);
         } finally {
             activeManualScript = null;
             button.textContent = String.fromCodePoint(9654);
             button.title = I18N('SCRIPT_RUN_CONFIGURED');
         }
+    }
+
+    let automaticPaused = false;
+    let lastPlayerActivity = Date.now();
+    let autopilotTimer = null;
+
+    function getAutopilotSettings() {
+        try { return JSON.parse(userStorage.get('autopilotSettings') || '{}'); }
+        catch { return {}; }
+    }
+
+    function scheduleAutopilot() {
+        clearTimeout(autopilotTimer);
+        const settings = getAutopilotSettings();
+        if (automaticPaused || settings.enabled !== true) return;
+        const idleMs = Math.max(5, Number(settings.idleMinutes) || 5) * 60000;
+        const wait = Math.max(0, lastPlayerActivity + idleMs - Date.now());
+        autopilotTimer = setTimeout(() => void runAutopilot(), wait);
+    }
+
+    async function runAutopilot() {
+        const settings = getAutopilotSettings();
+        if (automaticPaused || settings.enabled !== true) return;
+        const idleMs = Math.max(5, Number(settings.idleMinutes) || 5) * 60000;
+        if (Date.now() - lastPlayerActivity < idleMs) { scheduleAutopilot(); return; }
+        if (activeManualScript || !gameApi.headers || !theGame.lib) {
+            autopilotTimer = setTimeout(() => void runAutopilot(), 1000);
+            return;
+        }
+        const token = { stopped: false, name: 'autopilot', playerInterrupted: false };
+        const initialRevision = changes.revision;
+        activeManualScript = token;
+        try {
+            await runManualNodes(userStorage.autoTree, token, {}, 'autoTree');
+        } catch (error) {
+            console.error('Autopilot execution failed:', error);
+        } finally {
+            if (activeManualScript === token) activeManualScript = null;
+        }
+        if (token.playerInterrupted && changes.revision > initialRevision) {
+            automaticPaused = true;
+            const node = userStorage.treeFindScript('autoTree', 'RESTART');
+            const countdown = node?.params?.rebootCountdown ?? userStorage.scriptGet('RESTART', 'rebootCountdown') ?? InterfaceScript.getScript('RESTART')?.parameter?.rebootCountdown ?? 10;
+            if (await confirmRestart(countdown, { stopped: false })) location.reload();
+            return;
+        }
+        if (!token.playerInterrupted) lastPlayerActivity = Date.now();
+        scheduleAutopilot();
+    }
+
+    function onPlayerActivity(event) {
+        if (!event.isTrusted) return;
+        lastPlayerActivity = Date.now();
+        if (activeManualScript?.name === 'autopilot') {
+            activeManualScript.playerInterrupted = true;
+            activeManualScript.stopped = true;
+        }
+        scheduleAutopilot();
+    }
+
+    async function runStartupTree() {
+        if (!gameApi.headers || !theGame.lib || activeManualScript) {
+            setTimeout(() => void runStartupTree(), 500);
+            return;
+        }
+        const token = { stopped: false, name: 'startup' };
+        activeManualScript = token;
+        try { await runManualNodes(userStorage.startTree, token, {}, 'startTree'); }
+        catch (error) { console.error('Startup execution failed:', error); }
+        finally {
+            if (activeManualScript === token) activeManualScript = null;
+            lastPlayerActivity = Date.now();
+            scheduleAutopilot();
+        }
+    }
+
+    async function confirmRestart(countdown, token) {
+        const dialog = document.getElementById('interfaceModal');
+        const content = dialog.querySelector('[name="rebooting"]');
+        const label = content.querySelector('span');
+        for (const element of dialog.querySelectorAll('.interface-modal-body > [name]')) element.hidden = element !== content;
+        document.getElementById('interfaceModalTitle').textContent = I18N('NAV_RESTART');
+        const seconds = Number(countdown);
+        const deadline = Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : 0;
+        dialog.returnValue = 'cancel';
+        return new Promise(resolve => {
+            let timer;
+            const finish = () => {
+                clearInterval(timer);
+                dialog.removeEventListener('close', finish);
+                content.hidden = true;
+                resolve(dialog.returnValue === 'go' && !token.stopped);
+            };
+            const update = () => {
+                if (token.stopped) { dialog.close('cancel'); return; }
+                label.textContent = deadline ? String(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))) : '';
+                if (deadline && Date.now() >= deadline) dialog.close('go');
+            };
+            dialog.addEventListener('close', finish);
+            dialog.showModal();
+            timer = setInterval(update, 250);
+            update();
+        });
     }
 
     let scriptSettings = { tree: '', name: '', entries: [], restartTree: null };
@@ -2649,7 +2796,7 @@
             <div class="interface-script-actions interface-tree-tools">
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onFolderToggle }}">&#9998;</button>
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_FOLDER') }}" onclick="{{ onRemoveTreeItem }}">&#10005;</button>
-                <button type="button" class="interface-tree-icon interface-run" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
+                <button type="button" class="interface-tree-icon interface-run" onclick="{{ onManualFolderRun }}" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
             </div>
                 <div class="interface-folder-edit" hidden="{{ !treeOpen.has(item.tree + ':' + item.node.id) }}">
                     <input type="text" value="{{ item.node.name }}" onchange="{{ onRenameFolder }}">
@@ -2746,7 +2893,7 @@
                 <div class="interface-panel-header">
                     <h2 class="menu__help-title">{{ I18N('MENU_SCRIPTS') }}</h2>
                     <button type="button" class="interface-tree-icon interface-header-add" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
-                    <button type="button" class="interface-tree-icon interface-confirm interface-header-run" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
+                    <button type="button" class="interface-tree-icon interface-confirm interface-header-run" onclick="{{ onManualAllRun }}" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
                     <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
                 </div>
                 <div class="interface-panel-body">
@@ -2832,6 +2979,9 @@
     executionLog = new CompactExecutionLog(userStorage);
     executionLog.onChange = updateLogButtons;
     updateLogButtons();
+    for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'])
+        document.addEventListener(type, onPlayerActivity, { passive: true });
+    void runStartupTree();
     document.querySelector('.sidebar__overlay')?.addEventListener('click', () => {
         if (document.getElementById('interfaceSidebar').classList.contains('sidebar_open')) onInterfaceToggle();
     });
