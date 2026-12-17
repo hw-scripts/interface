@@ -1,5 +1,21 @@
 {
-    "SCRIPT_INCOMPLETE": { "en": "Not ready", "uk": "Не готово", "ru": "Не готово" },
+    "RESTART_ON_GAME_MODAL": {"en": "Restart when the game requests a refresh", "uk": "Перезапускати, коли гра просить оновити сторінку", "ru": "Перезапускать, когда игра просит обновить страницу"},
+    "RESTART_REASON_GAME_MODAL": {"en": "Game requested a refresh", "uk": "Гра попросила оновити сторінку", "ru": "Игра попросила обновить страницу"},
+    "EXECUTION_LOG_GAME_DAY": { "en": "Game day", "uk": "Ігрова доба", "ru": "Игровые сутки" },
+    "EXECUTION_LOG_FIRST_ACTION": { "en": "First action", "uk": "Перша дія", "ru": "Первое действие" },
+    "EXECUTION_LOG_LAST_ACTION": { "en": "Last action", "uk": "Остання дія", "ru": "Последнее действие" },
+    "EXECUTION_LOG_COUNT": { "en": "Executions", "uk": "Кількість виконань", "ru": "Количество выполнений" },
+    "EXECUTION_LOG_ACCUMULATED": { "en": "Accumulated", "uk": "Накопичено", "ru": "Накоплено" },
+    "EXECUTION_LOG_AUTO_EXPORT": { "en": "Automatically save the oldest log when storage is full", "uk": "Автоматично зберігати найстаріший журнал, якщо бракує місця", "ru": "Автоматически сохранять старейший журнал, если не хватает места" },
+    "EXECUTION_BLOCK_STARTED": { "en": "Started", "uk": "Запущено", "ru": "Запущено" },
+    "RESTART_REASON_TIMER": { "en": "Session timer", "uk": "Таймер сеансу", "ru": "Таймер сеанса" },
+    "RESTART_REASON_MANUAL": { "en": "Manual restart", "uk": "Ручний перезапуск", "ru": "Ручной перезапуск" },
+    "RESTART_REASON_CHANGES": { "en": "Changes after sequence", "uk": "Зміни після послідовності", "ru": "Изменения после последовательности" },
+    "SCRIPT_INCOMPLETE":  {
+                              "en":  "Not ready",
+                              "uk":  "Не готово",
+                              "ru":  "Не готово"
+                          },
     "NAV_INVENTORY_BOXES":  {
                                 "en":  "Open inventory boxes",
                                 "uk":  "Відкрити набори з інвентаря",
@@ -3491,9 +3507,9 @@
                                         "ru":  "Открыто"
                                     },
     "NAV_ENERGY_BOXES":  {
-                             "en":  "Energy boxes",
-                             "uk":  "Набори енергії",
-                             "ru":  "Наборы энергии"
+                             "en":  "Platinum boxes",
+                             "uk":  "Платинові шкатулки",
+                             "ru":  "Платиновые шкатулки"
                          },
     "SCRIPT_OPTION_MAXBOXES":  {
                                    "en":  "Maximum boxes (0 = all)",
@@ -3884,5 +3900,140 @@
                                              "en":  "Forced session reload (hours, 1-5)",
                                              "uk":  "Примусове перезавантаження сесії (годин, 1–5)",
                                              "ru":  "Принудительная перезагрузка сессии (часов, 1–5)"
-                                         }
+                                         },
+    "NAV_PET_XP":  {
+                       "en":  "Pet experience",
+                       "uk":  "Досвід петів",
+                       "ru":  "Опыт питомцев"
+                   },
+    "NAV_PET_STONES":  {
+                           "en":  "Pet stones",
+                           "uk":  "Камені петів",
+                           "ru":  "Камни питомцев"
+                       },
+    "SCRIPT_OPTION_ALLOWPURCHASE":  {
+                                        "en":  "Allow buying missing stones",
+                                        "uk":  "Дозволити купувати відсутні камені",
+                                        "ru":  "Разрешить покупку недостающих камней"
+                                    },
+    "NAV_ENERGY_BOTTLES":  {
+                               "en":  "Energy bottles",
+                               "uk":  "Пляшки енергії",
+                               "ru":  "Бутылки энергии"
+                           },
+    "SCRIPT_PLATINUM_REWARDS":  {
+                                    "en":  "Rewards",
+                                    "uk":  "Нагороди",
+                                    "ru":  "Награды"
+                                },
+    "SCRIPT_INVENTORY_HERO":  {
+                                  "en":  "Heroes",
+                                  "uk":  "Героям",
+                                  "ru":  "Героям"
+                              },
+    "SCRIPT_INVENTORY_TITAN":  {
+                                   "en":  "Titans",
+                                   "uk":  "Титанам",
+                                   "ru":  "Титанам"
+                               },
+    "SCRIPT_INVENTORY_PET":  {
+                                 "en":  "Pets",
+                                 "uk":  "Петам",
+                                 "ru":  "Питомцам"
+                             },
+    "SCRIPT_INVENTORY_EQUAL":  {
+                                   "en":  "Equally",
+                                   "uk":  "Порівну",
+                                   "ru":  "Поровну"
+                               },
+    "SCRIPT_INVENTORY_STRONG":  {
+                                    "en":  "Strongest",
+                                    "uk":  "Сильнішим",
+                                    "ru":  "Сильнейшим"
+                                },
+    "SCRIPT_INVENTORY_WEAK":  {
+                                  "en":  "Weakest",
+                                  "uk":  "Слабшим",
+                                  "ru":  "Слабейшим"
+                              },
+    "SCRIPT_INVENTORY_DEPTH":  {
+                                   "en":  "Number of units",
+                                   "uk":  "Кількість персонажів",
+                                   "ru":  "Количество персонажей"
+                               },
+    "NAV_EPIC_BRAWL": {
+        "en": "Cosmic Battle",
+        "uk": "Всесвітня битва",
+        "ru": "Вселенская битва"
+    },
+    "NAV_DAILY_QUESTS": {
+        "en": "Quests",
+        "uk": "Квести",
+        "ru": "Квесты"
+    },
+    "NAV_BUY_OUTLAND": {
+        "en": "Buy Outland",
+        "uk": "Купити Запреділ",
+        "ru": "Купить Запределье"
+    },
+    "NAV_SEERGAME": {
+        "en": "Seer Game",
+        "uk": "Гра Провидиці",
+        "ru": "Игра Провидицы"
+    },
+    "NAV_CLAN_STAT": {
+        "en": "Clan statistics",
+        "uk": "Статистика клану",
+        "ru": "Клановая статистика"
+    },
+    "NAV_CHANGE_MAP": {
+        "en": "Island map",
+        "uk": "Карта острова",
+        "ru": "Карта острова"
+    },
+    "NAV_OASLO_TOOL": {
+        "en": "Upgrading heroes in idle mode",
+        "uk": "Покращення героїв у режимі очікування",
+        "ru": "Улучшение героев в режиме ожидания"
+    },
+    "NAV_ARCHDEMON": {
+        "en": "Archdemon",
+        "uk": "Архідемон",
+        "ru": "Архидемон"
+    },
+    "NAV_FURNACE_OF_SOULS": {
+        "en": "Crucible",
+        "uk": "Горнило",
+        "ru": "Горнило"
+    },
+    "NAV_PUMPKINS": {
+        "en": "Pumpkins!",
+        "uk": "Гарбузи!",
+        "ru": "Тыквы!"
+    },
+    "NAV_TIDY_INVENTORY": {
+        "en": "Tidy Inventory",
+        "uk": "Прибрати инвентар",
+        "ru": "Прибрать инвентарь"
+    },
+    "REQUEST_CAPTURE_ENABLED": {
+        "en": "Record game requests",
+        "uk": "Записувати ігрові запити",
+        "ru": "Записывать игровые запросы"
+    },
+    "REQUEST_CAPTURE_METHODS": {
+        "en": "Methods (comma separated; empty means all)",
+        "uk": "Методи (через кому; порожньо — усі)",
+        "ru": "Методы (через запятую; пусто — все)"
+    },
+    "REQUEST_CAPTURE_SAVE": {
+        "en": "Export requests",
+        "uk": "Зберегти запити",
+        "ru": "Сохранить запросы"
+    },
+    "REQUEST_CAPTURE_CLEAR": {
+        "en": "Clear requests",
+        "uk": "Очистити запити",
+        "ru": "Очистить запросы"
+    }
 }

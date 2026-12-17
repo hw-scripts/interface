@@ -1,1 +1,8 @@
-{}
+{
+  "heroMode": "equal",
+  "heroDepth": 5,
+  "titanMode": "equal",
+  "titanDepth": 5,
+  "petMode": "equal",
+  "petDepth": 5
+}

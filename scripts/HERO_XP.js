@@ -1,4 +1,5 @@
 async parameters => {
-    const { report, token, context, changed } = parameters;
-    return ((settings, report, token) => new InterfaceHeroExperience(gameApi, userStorage).run(settings, report, token))(parameters, report, token, context);
+    const { report, token, changed } = parameters;
+    const HeroExperience = await Loader.loadClass('InterfaceHeroExperience');
+    return new HeroExperience(gameApi, userStorage).run(parameters, report, token, changed);
 }

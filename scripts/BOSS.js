@@ -25,8 +25,8 @@ async parameters => {
             this.battleCalculator.assertAvailable('get_boss');
             const teams = await gameApi.call('teamGetAll');
             const favors = await gameApi.call('teamGetFavor');
-            const pets = new Map(Object.values(await gameApi.call('pet_getAll') ?? {}).map(pet => [Number(pet.id), pet]));
-            const owned = settings.autoTeam ? await gameApi.call('heroGetAll') : null;
+            const pets = new Map(Object.values(await getUnitData('pet') ?? {}).map(pet => [Number(pet.id), pet]));
+            const owned = settings.autoTeam ? await getUnitData('hero') : null;
             for (const boss of Object.values(bosses)) {
                 if (token.stopped) return;
                 if (boss.mayRaid) continue;

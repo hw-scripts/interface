@@ -1,4 +1,4 @@
 async parameters => {
-    const { report, token, context, changed } = parameters;
-    return ((settings, report, token) => new InterfaceHeroUpgrade(gameApi).run(settings, report, token))(parameters, report, token, context);
+    if (parameters.token.stopped) return;
+    throw new Error('SCRIPT_UPGRADE_NEEDS_QUEUE');
 }

@@ -4,7 +4,7 @@ async parameters => {
         try { return await action(); }
         catch (error) {
             const message = String(error?.message ?? '');
-            if (/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? '')) || /^Undefined call [A-Za-z0-9_]+\(\)$/.test(message)) return 'SCRIPT_NOTHING_TO_COLLECT';
+            if (/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? ''))) return 'SCRIPT_NOTHING_TO_COLLECT';
             this.rewardFailures?.push({ section, error });
             console.warn('Reward source failed:', section, error);
             report('SCRIPT_REWARD_SOURCE_FAILED', `${section}: ${message || 'SCRIPT_API_ERROR'}`, { error });

@@ -1,4 +1,8 @@
 async parameters => {
-    const { report, token, context, changed } = parameters;
-    return ((s, r, t) => new InterfaceTitanScripts(this).titanArena(s, r, t))(parameters, report, token, context);
+    const { report, token, changed } = parameters;
+    const TitanScripts = await Loader.loadClass('InterfaceTitanScripts');
+    const Calculator = await Loader.loadClass('InterfaceBattleCalculator');
+    const engine = { api: gameApi, battleCalculator: new Calculator(theGame), mutationRevision: 0,
+        changed() { this.mutationRevision++; changed(); } };
+    return new TitanScripts(engine).titanArena(parameters, report, token);
 }

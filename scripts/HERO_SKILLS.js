@@ -1,15 +1,18 @@
 async parameters => {
     const { report, token, context, changed } = parameters;
     async function upgradeHeroSkills(settings, report, token) {
-        const ids = this.heroSkillOrder();
         const skillLibrary = theGame.lib?.skill;
         if (!skillLibrary) throw new Error('SCRIPT_LIBRARY_NOT_READY');
         let controls;
         try { controls = JSON.parse(userStorage.get('heroSkills:order:controls') || '{}'); }
         catch { controls = {}; }
         let done = 0;
-        let heroes = await gameApi.call('heroGetAll');
+        let heroes = await getUnitData('hero');
         if (token.stopped) return;
+        let savedOrder;
+        try { savedOrder = JSON.parse(userStorage.get('heroSkills:order') || '[]'); } catch { savedOrder = []; }
+        const ids = [...new Set([...(Array.isArray(savedOrder) ? savedOrder.map(Number) : []),
+            ...Object.values(heroes).sort((a, b) => Number(b.power || 0) - Number(a.power || 0)).map(hero => Number(hero.id))])];
         let user = await gameApi.call('userGetInfo');
         if (token.stopped) return;
         while (!token.stopped) {
@@ -33,10 +36,10 @@ async parameters => {
             if (!choice || token.stopped) break;
             await gameApi.call('heroUpgradeSkill', { heroId: choice.heroId, skill: choice.tier });
             changed();
-            this.mutationRevision++; // A successful RPC can return null; the game confirms it by re-reading the hero.
-            user = await this.refreshSkillPoints();
+            user = await gameApi.call('userGetInfo');
+            theGame.syncSkillPoints(user?.refillable?.find(item => Number(item.id) === 2));
             if (token.stopped) return;
-            const updated = await gameApi.call('heroGetAll');
+            const updated = await getUnitData('hero');
             if (token.stopped) return;
             if (Number(updated?.[choice.heroId]?.skills?.[choice.skillId]) <= choice.level ||
                 !Number.isFinite(Number(updated?.[choice.heroId]?.skills?.[choice.skillId]))) throw new Error('SCRIPT_SKILLS_NOT_CONFIRMED');

@@ -1,4 +1,5 @@
 async parameters => {
     const { report, token, context, changed } = parameters;
-    return ((s, r, t) => new InterfaceEnergyBoxes(gameApi).run(s, r, t))(parameters, report, token, context);
+    const EnergyBoxes = await Loader.loadClass('InterfaceEnergyBoxes');
+    return new EnergyBoxes(gameApi).run(parameters, report, token, changed);
 }

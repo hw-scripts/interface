@@ -13,6 +13,7 @@ async parameters => {
         }).map(letter => Number(letter.id)).filter(id => Number.isSafeInteger(id) && !collected.has(id));
         if (!letterIds.length) return 'SCRIPT_NOTHING_TO_COLLECT';
         await gameApi.call('mailFarm', { letterIds });
+        changed();
         letterIds.forEach(id => collected.add(id));
         report('SCRIPT_MAIL_COLLECTED', letterIds.length);
     }
@@ -65,9 +66,9 @@ async parameters => {
                         if (token.stopped) return;
                         const single = await availableRewardSource('QUEST_REWARDS', () => gameApi.call('quest_farmNonClan', { questIds: [Number(quest.id)] }), report);
                         if (single === 'SCRIPT_NOTHING_TO_COLLECT') unavailable.add(claimKey(quest));
-                        else { collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
+                        else { changed(); collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
                     }
-                } else { nonClan.forEach(quest => collected.add(claimKey(quest))); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
+                } else { changed(); nonClan.forEach(quest => collected.add(claimKey(quest))); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
             }
             for (const quest of eligible.filter(quest => Number(quest.id) >= 1e6)) {
                 if (token.stopped) return;
@@ -76,7 +77,7 @@ async parameters => {
                     questId >= 2e7 && questId < 14e8 && questId !== 20000181 && !accumulatedGuildQuests.has(questId)
                         ? gameApi.call('quest_questsFarm', { questIds: [questId] }) : gameApi.call('questFarm', { questId }), report);
                 if (result === 'SCRIPT_NOTHING_TO_COLLECT') unavailable.add(claimKey(quest));
-                else { collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
+                else { changed(); collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
             }
         } while (settings.followChains !== false && !token.stopped);
         if (!collected.size) return 'SCRIPT_NOTHING_TO_COLLECT';
@@ -85,7 +86,7 @@ async parameters => {
         try { return await action(); }
         catch (error) {
             const message = String(error?.message ?? '');
-            if (/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? '')) || /^Undefined call [A-Za-z0-9_]+\(\)$/.test(message)) return 'SCRIPT_NOTHING_TO_COLLECT';
+            if (/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? ''))) return 'SCRIPT_NOTHING_TO_COLLECT';
             this.rewardFailures?.push({ section, error });
             console.warn('Reward source failed:', section, error);
             report('SCRIPT_REWARD_SOURCE_FAILED', `${section}: ${message || 'SCRIPT_API_ERROR'}`, { error });
@@ -98,6 +99,8 @@ async parameters => {
         if (token.stopped) return;
         await questRewards({ followChains: true }, report, token, hasCards);
     }
-    return ((settings, report, token) => new InterfaceDungeon(gameApi, this.battleCalculator,
-                    (report, token) => collectDungeonCards(report, token)).run(settings, report, token))(parameters, report, token, context);
+    const Dungeon = await Loader.loadClass('InterfaceDungeon');
+    const Calculator = await Loader.loadClass('InterfaceBattleCalculator');
+    return new Dungeon(gameApi, new Calculator(theGame), (report, token) => collectDungeonCards(report, token), changed)
+        .run(parameters, report, token);
 }

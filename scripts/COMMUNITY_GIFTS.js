@@ -37,6 +37,7 @@ async ({ report, token, changed }) => {
             done.add(id);
             userStorage.set('communityBonusGiftIds', JSON.stringify([...done].slice(-200)));
             claimed++;
+            report('SCRIPT_COMMUNITY_GIFTS_COLLECTED', `${claimed}/${candidates.length}`, { logOnly: true });
         }
         if (!token.stopped) {
             report('SCRIPT_COMMUNITY_GIFTS_COLLECTED', `${claimed}/${candidates.length}`);

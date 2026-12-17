@@ -6,7 +6,7 @@ async parameters => {
         if (token.stopped) return;
         const stones = inventory?.[titan ? 'fragmentTitan' : 'fragmentHero'] ?? {};
         if (!Object.values(stones).some(count => Number(count) > 0)) return 'SCRIPT_NOTHING_TO_COLLECT';
-        const heroes = await gameApi.call(titan ? 'titanGetAll' : 'heroGetAll');
+        const heroes = await getUnitData(titan ? 'titan' : 'hero');
         if (token.stopped) return;
         if (!Object.entries(stones).some(([id, count]) => Number(count) > 0 && Number(heroes?.[id]?.star) === 6))
             return 'SCRIPT_NOTHING_TO_COLLECT';

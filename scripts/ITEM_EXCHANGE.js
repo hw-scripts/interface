@@ -11,16 +11,17 @@ async parameters => {
         const colors = theGame.lib?.enum?.heroColor;
         const heroLibrary = theGame.lib?.hero;
         if (!items || !colors || !heroLibrary) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        const ActivityExchange = await Loader.loadClass('InterfaceActivityExchange');
         let inventory = await gameApi.call('inventoryGet');
         let clan = await gameApi.call('clanGetInfo');
-        let heroes = await gameApi.call('heroGetAll');
+        let heroes = await getUnitData('hero');
         const initial = Number(clan?.stat?.todayItemsActivity);
         if (!Number.isFinite(initial)) throw new Error('SCRIPT_EXCHANGE_COUNTER');
         const target = Math.min(requested, Math.max(0, 2000 - initial));
         let current = initial;
         while (!token.stopped && current - initial < target && current < 2000) {
-            const protectedItems = calculateHeroEquipmentProtection(heroes, heroLibrary, items, inventory);
-            const plan = planActivityExchange(inventory, items, colors, reserves,
+            const protectedItems = ActivityExchange.calculateHeroEquipmentProtection(heroes, heroLibrary, items, inventory);
+            const plan = ActivityExchange.planActivityExchange(inventory, items, colors, reserves,
                 target - (current - initial), 2000 - current, protectedItems);
             if (!(plan.activity > 0)) break;
             await gameApi.call('clanItemsForActivity', { items: plan.items });
@@ -28,7 +29,7 @@ async parameters => {
             if (token.stopped) return;
             inventory = await gameApi.call('inventoryGet');
             clan = await gameApi.call('clanGetInfo');
-            heroes = await gameApi.call('heroGetAll');
+            heroes = await getUnitData('hero');
             const next = Number(clan?.stat?.todayItemsActivity);
             if (!Number.isFinite(next) || next <= current) throw new Error('SCRIPT_EXCHANGE_COUNTER');
             current = next;

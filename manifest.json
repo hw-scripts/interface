@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Interface",
-  "version": "3.8.0",
+  "version": "3.8.81",
   "description": "Extension interface testing",
   "author": "Miish",
+  "permissions": ["downloads"],
   "homepage_url": "https://github.com/hw-scripts/interface",
   "background": {
     "service_worker": "background.js"

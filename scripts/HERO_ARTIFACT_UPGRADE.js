@@ -28,7 +28,7 @@ async parameters => {
         const unitDefinitions = titan ? library?.titan : library?.hero;
         const definitions = skin ? library?.skin : titan ? library?.titanArtifact : library?.artifact;
         if (!unitDefinitions || !definitions) throw new Error('SCRIPT_LIBRARY_NOT_READY');
-        const units = await gameApi.call(titan ? 'titanGetAll' : 'heroGetAll');
+        const units = await getUnitData(titan ? 'titan' : 'hero');
         if (token.stopped) return;
         const inventory = await gameApi.call('inventoryGet');
         if (token.stopped) return;

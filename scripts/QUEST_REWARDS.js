@@ -49,9 +49,9 @@ async parameters => {
                         if (token.stopped) return;
                         const single = await availableRewardSource('QUEST_REWARDS', () => gameApi.call('quest_farmNonClan', { questIds: [Number(quest.id)] }), report);
                         if (single === 'SCRIPT_NOTHING_TO_COLLECT') unavailable.add(claimKey(quest));
-                        else { collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
+                        else { changed(); collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
                     }
-                } else { nonClan.forEach(quest => collected.add(claimKey(quest))); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
+                } else { changed(); nonClan.forEach(quest => collected.add(claimKey(quest))); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
             }
             for (const quest of eligible.filter(quest => Number(quest.id) >= 1e6)) {
                 if (token.stopped) return;
@@ -60,7 +60,7 @@ async parameters => {
                     questId >= 2e7 && questId < 14e8 && questId !== 20000181 && !accumulatedGuildQuests.has(questId)
                         ? gameApi.call('quest_questsFarm', { questIds: [questId] }) : gameApi.call('questFarm', { questId }), report);
                 if (result === 'SCRIPT_NOTHING_TO_COLLECT') unavailable.add(claimKey(quest));
-                else { collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
+                else { changed(); collected.add(claimKey(quest)); report('SCRIPT_QUESTS_COLLECTED', collected.size); }
             }
         } while (settings.followChains !== false && !token.stopped);
         if (!collected.size) return 'SCRIPT_NOTHING_TO_COLLECT';
@@ -69,7 +69,8 @@ async parameters => {
         try { return await action(); }
         catch (error) {
             const message = String(error?.message ?? '');
-            if (/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? '')) || /^Undefined call [A-Za-z0-9_]+\(\)$/.test(message)) return 'SCRIPT_NOTHING_TO_COLLECT';
+            if (error?.rpcMethod === 'questFarm' && error?.rpcErrorName === 'NotEnough' && /^Quest #20000901 is not completed$/.test(message)) return 'SCRIPT_NOTHING_TO_COLLECT';
+            if (/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? ''))) return 'SCRIPT_NOTHING_TO_COLLECT';
             this.rewardFailures?.push({ section, error });
             console.warn('Reward source failed:', section, error);
             report('SCRIPT_REWARD_SOURCE_FAILED', `${section}: ${message || 'SCRIPT_API_ERROR'}`, { error });
@@ -97,6 +98,7 @@ async parameters => {
                     const result = await gameApi.call('clan_prestigeFarmAllRewards');
                     const levels = [...(result?.farmedPrestigeLevels ?? []).map(id => `free:${id}`),
                         ...(result?.farmedPrestigeLevelsPaid ?? []).map(id => `paid:${id}`)];
+                    if (levels.length) changed();
                     for (const level of levels) if (!claimedPrestige.has(level)) { claimedPrestige.add(level); advanced = true; }
                 } catch (error) {
                     if (error?.message === 'Level reward not available' || /(^|[:\\])NotAvailable$/.test(String(error?.rpcErrorName ?? ''))) prestigeUnavailable = true;
@@ -111,6 +113,7 @@ async parameters => {
                     if (offer.offerType !== 'dailyReward' || offer.type !== 'reward' || !offer.reward || offer.freeRewardObtained === true || claimedOffers.has(String(offer.id))) continue;
                     try {
                         await gameApi.call('specialOffer_farmReward', { offerId: offer.id });
+                        changed();
                         advanced = true;
                     } catch (error) {
                         if (error?.message !== 'Reward has been farmed' && !/(^|[:\\])(NotAvailable|Already)$/.test(String(error?.rpcErrorName ?? ''))) { this.rewardFailures?.push({ section: 'DAILY_OFFERS', error }); console.warn('Reward source failed:', 'DAILY_OFFERS', error); report('SCRIPT_REWARD_SOURCE_FAILED', `DAILY_OFFERS: ${error?.message ?? 'SCRIPT_API_ERROR'}`, { error }); }
@@ -128,7 +131,7 @@ async parameters => {
                     if (info?.nextRefill == null || !Number.isFinite(nextRefill) || nextRefill < 0 || nextRefill > Date.now() / 1000) continue;
                     const result = await availableRewardSource('SALE_SHOWCASE', () => gameApi.call('saleShowcase_farmReward', { offerId: offer.id }), report);
                     claimedShowcases.add(String(offer.id));
-                    if (result !== 'SCRIPT_NOTHING_TO_COLLECT') { advanced = true; report('SCRIPT_SHOWCASE_COLLECTED', offer.id); }
+                    if (result !== 'SCRIPT_NOTHING_TO_COLLECT') { changed(); advanced = true; report('SCRIPT_SHOWCASE_COLLECTED', offer.id); }
                 }
             }
             if (token.stopped) return;
@@ -159,6 +162,7 @@ async parameters => {
         await gameApi.call('dailyBonusFarm', {
             vip: availableVip && vipLevel >= Number(day.vipLevelDouble) ? 1 : 0
         });
+        changed();
         return 'SCRIPT_DAILY_BONUS_COLLECTED';
     }
     return ((settings, report, token, context) => allRewards(settings, report, token, context))(parameters, report, token, context);

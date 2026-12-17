@@ -6,17 +6,23 @@ async parameters => {
         let controls;
         try { controls = JSON.parse(userStorage.get('heroTitanGift:order:controls') || '{}'); } catch { controls = {}; }
         let count = 0;
-        for (const id of this.heroTitanGiftOrder()) {
+        const initialHeroes = await getUnitData('hero');
+        if (token.stopped) return;
+        let savedOrder;
+        try { savedOrder = JSON.parse(userStorage.get('heroTitanGift:order') || '[]'); } catch { savedOrder = []; }
+        const ids = [...new Set([...(Array.isArray(savedOrder) ? savedOrder.map(Number) : []),
+            ...Object.values(initialHeroes).sort((a, b) => Number(b.power || 0) - Number(a.power || 0)).map(hero => Number(hero.id))])];
+        for (const id of ids) {
             if (token.stopped) return;
             if (controls?.[id]?.gift === false) continue;
             while (!token.stopped) {
-                const heroes = await gameApi.call('heroGetAll');
+                const heroes = await getUnitData('hero');
                 if (token.stopped) return;
                 const hero = heroes?.[id];
                 const level = Number(hero?.titanGiftLevel);
                 if (!hero || !Number.isSafeInteger(level) || level < 0) throw new Error('SCRIPT_API_ERROR');
                 if (level >= 30) break;
-                const cost = level === 0 ? { gold: 7000, consumable: { 24: 250 } } : library[level]?.cost;
+                const cost = library[level + 1]?.cost;
                 const goldCost = Number(cost?.gold), resourceCost = Number(cost?.consumable?.[24]);
                 if (!Number.isSafeInteger(goldCost) || goldCost < 0 || !Number.isSafeInteger(resourceCost) || resourceCost < 0)
                     throw new Error('SCRIPT_LIBRARY_NOT_READY');
@@ -29,9 +35,8 @@ async parameters => {
                 if (gold < goldCost || resource < resourceCost) break;
                 await gameApi.call('heroTitanGiftLevelUp', { heroId: id });
                 changed();
-                this.mutationRevision++;
                 if (token.stopped) return;
-                const updated = await gameApi.call('heroGetAll');
+                const updated = await getUnitData('hero');
                 if (token.stopped) return;
                 if (Number(updated?.[id]?.titanGiftLevel) !== level + 1) throw new Error('SCRIPT_API_ERROR');
                 interfaceHeroes[id]?.update(updated[id]);

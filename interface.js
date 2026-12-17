@@ -1,5 +1,7 @@
 (async function () {
     console.info('[Interface] Started');
+    const sessionStartedAt = performance.now();
+    let invalidateUnitCollections = () => {};
 
     //#region Listen for manifest data
     class Manifest {
@@ -452,15 +454,30 @@
                 return ajax.original.setRequestHeader.apply(this, arguments);
             };
             ajax.sendFilter = new AjaxSendFilter(); // Create sending filters set
+            ajax.scriptRequests = new WeakSet();
             XMLHttpRequest.prototype.send = function (body) {
                 this.requestObject.request.body = body;
-                ajax.gameApi?.observe(this.requestObject);
                 let request;
                 try {
                     const text = body instanceof ArrayBuffer || ArrayBuffer.isView(body)
                         ? new TextDecoder().decode(body) : body;
                     request = JSON.parse(text);
                 } catch { /* Not a JSON RPC request. */ }
+                const scriptRequest = ajax.scriptRequests.has(this);
+                let captured = false;
+                const captureResponse = () => {
+                    if (captured) return;
+                    captured = true;
+                    if (request?.calls && /\/(?:api|rpc)\/?(?:[?#]|$)/.test(String(this.requestObject.url)))
+                        ajax.capture?.record(scriptRequest ? 'script' : 'game', request, this.requestObject.rawResponse ?? this.response, this.status);
+                };
+                if (scriptRequest) this.addEventListener('readystatechange', () => {
+                    if (this.readyState === 4) captureResponse();
+                });
+                this.addEventListener('loadend', captureResponse, { once: true });
+                if (scriptRequest) return ajax.original.send.apply(this, arguments);
+                ajax.gameApi?.observe(this.requestObject);
+                if (Array.isArray(request?.calls)) invalidateUnitCollections();
                 if (Array.isArray(request?.calls) && request.calls.some(call => call.name === 'consumableUseHeroXp') &&
                     request.calls.every(call => call.ident != null && (
                         call.name === 'consumableUseHeroXp' && call.args?.heroId != null ||
@@ -474,6 +491,7 @@
                                 const response = isText ? JSON.parse(this.responseText) : this.response;
                                 if (response?.error?.name === 'NotEnough' &&
                                     response.error.call?.name === 'consumableUseHeroXp') {
+                                    this.requestObject.rawResponse = response;
                                     console.warn('[Interface] Game request failed:', request, response);
                                     const replacement = {
                                         ...response,
@@ -499,6 +517,7 @@
                     };
                 }
                 this.addEventListener('loadend', () => {
+                    if (Array.isArray(request?.calls)) invalidateUnitCollections();
                     this.requestObject.response.status = this.status;
                     this.getAllResponseHeaders()
                         .trim()
@@ -535,7 +554,21 @@
             ajax.fetchFilter = new AjaxSendFilter(); // Create sending filters set
             window.fetch = async function (input, init) {
                 const request = new Request(input, init);
-                const response = await ajax.original.fetch.call(this, request);
+                const captureRequest = ajax.capture?.enabled && /\/(?:api|rpc)\/?(?:[?#]|$)/.test(request.url) ? request.clone() : null;
+                let response;
+                try { response = await ajax.original.fetch.call(this, request); }
+                catch (error) {
+                    if (captureRequest) void captureRequest.text()
+                        .then(body => ajax.capture?.record('game', body, { error: { message: String(error?.message ?? error) } }, 0))
+                        .catch(captureError => console.error('Request capture failed:', captureError));
+                    throw error;
+                }
+                if (captureRequest) {
+                    const captureResponse = response.clone();
+                    void Promise.all([captureRequest.text(), captureResponse.text()])
+                        .then(([body, result]) => ajax.capture?.record('game', body, result, response.status))
+                        .catch(error => console.error('Request capture failed:', error));
+                }
                 const headers = Object.fromEntries([
                     ...request.headers,
                     ...response.headers
@@ -587,8 +620,8 @@
         }
     }
     class InterfaceGameApi {
-        constructor(original) {
-            this.original = original;
+        constructor(ajax) {
+            this.ajax = ajax;
             this.headers = null;
             this.url = null;
             this.requestId = 0;
@@ -637,6 +670,7 @@
         }
 
         call(name, args = {}, context = {}) {
+            if (!['heroGetAll', 'titanGetAll', 'pet_getAll'].includes(name)) invalidateUnitCollections();
             const execute = () => this.send(name, args, context);
             const result = this.pending.then(execute);
             this.pending = result.catch(() => {});
@@ -653,6 +687,7 @@
             headers['x-auth-signature'] = InterfaceGameApi.md5(signature);
             return new Promise((resolve, reject) => {
                 const xhr = new XMLHttpRequest();
+                this.ajax.scriptRequests.add(xhr);
                 const fail = (failure, response = null) => {
                     failure.rpcMethod = name;
                     failure.rpcRequest = JSON.parse(body);
@@ -660,7 +695,7 @@
                     failure.httpStatus = xhr.status;
                     reject(failure);
                 };
-                this.original.open.call(xhr, 'POST', this.url, true);
+                xhr.open('POST', this.url, true);
                 xhr.responseType = 'json';
                 xhr.timeout = 30000;
                 xhr.onerror = xhr.ontimeout = () => fail(new Error('SCRIPT_NETWORK_ERROR'));
@@ -672,16 +707,19 @@
                         const failure = new Error(error?.description || error?.name || 'SCRIPT_API_ERROR');
                         if (error?.name) failure.rpcErrorName = error.name;
                         fail(failure, response);
-                    } else resolve(result.result.response);
+                    } else {
+                        if (!['heroGetAll', 'titanGetAll', 'pet_getAll'].includes(name)) invalidateUnitCollections();
+                        resolve(result.result.response);
+                    }
                 };
-                for (const [key, value] of Object.entries(headers)) this.original.setRequestHeader.call(xhr, key, value);
-                this.original.send.call(xhr, body);
+                for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+                xhr.send(body);
             });
         }
     }
 
     const ajax = new AJAX();
-    const gameApi = new InterfaceGameApi(ajax.original);
+    const gameApi = new InterfaceGameApi(ajax);
     ajax.gameApi = gameApi;
     //#endregion
 
@@ -890,7 +928,8 @@
 
             Object.defineProperties(this, {
                 get: { value: (url, ...args) => send('GET', url, ...args) },
-                post: { value: (url, ...args) => send('POST', url, ...args) }
+                post: { value: (url, ...args) => send('POST', url, ...args) },
+                saveExecutionLog: { value: (filename, content) => send('SAVE_EXECUTION_LOG', filename, content) }
             });
 
             const publish = data => {
@@ -1282,13 +1321,20 @@
             this.treeScripts = { startTree: new Set(), autoTree: new Set() };
             this.dirty = new Set();
             this.pendingWrite = false;
-            for (const name of ['settings', 'scriptTree', 'startTree', 'autoTree']) {
+            for (const name of ['settings', 'scriptTree', 'startTree', 'autoTree', 'restartTree']) {
                 let value;
                 try { value = JSON.parse(localStorage.getItem(this.prefix + name)); } catch { value = null; }
                 const initialize = name === 'settings'
                     ? !value || typeof value !== 'object' || Array.isArray(value)
                     : !Array.isArray(value);
-                if (initialize) value = name === 'settings' ? {} : [];
+                if (initialize) {
+                    if (name === 'restartTree') {
+                        const copyTree = nodes => nodes.map(node => Array.isArray(node.children)
+                            ? { id: node.id, name: node.name, children: copyTree(node.children) }
+                            : { scriptName: node.scriptName });
+                        value = copyTree(this.scriptTree);
+                    } else value = name === 'settings' ? {} : [];
+                }
                 let changed = false;
                 if (name !== 'settings') {
                     const found = new Set();
@@ -1302,8 +1348,8 @@
                                         node.id = crypto.randomUUID();
                                     subtreeChanged = true;
                                 }
-                            } else if (typeof node?.scriptName === 'string') {
-                                if (!scriptRegistry.has(node.scriptName)) {
+                            } else {
+                                if (typeof node?.scriptName !== 'string' || !scriptRegistry.has(node.scriptName)) {
                                     nodes.splice(i, 1);
                                     changed = true;
                                     subtreeChanged = true;
@@ -1316,7 +1362,7 @@
                     };
                     reconcile(value);
                     if (this.treeScripts[name]) this.treeScripts[name] = found;
-                    if (name === 'scriptTree') {
+                    if (name === 'scriptTree' || name === 'restartTree') {
                         for (const scriptName of scriptRegistry.keys()) {
                             if (found.has(scriptName)) continue;
                             value.push({ scriptName, params: {} });
@@ -1337,7 +1383,7 @@
                 if (initialize || changed) this.markDirty(name);
             }
             this.trees = {};
-            for (const name of ['scriptTree', 'startTree', 'autoTree']) {
+            for (const name of ['scriptTree', 'startTree', 'autoTree', 'restartTree']) {
                 this.trees[name] = new InterfaceTree(() => this[name], scriptRegistry, {
                     scriptNames: this.treeScripts[name] ?? null,
                     preserveScripts: name === 'scriptTree',
@@ -1346,11 +1392,18 @@
                         const oldId = folder.id;
                         const wasOpen = treeOpen.delete(`${name}:${oldId}`);
                         folder.id = crypto.randomUUID();
-                        const restart = this.getTree(name).findScript('RESTART');
-                        const selected = restart?.params?.scripts;
-                        if (Array.isArray(selected)) {
-                            const index = selected.indexOf(`folder:${oldId}`);
-                            if (index !== -1) selected[index] = `folder:${folder.id}`;
+                        if (name === 'autoTree') {
+                            let settings;
+                            try { settings = JSON.parse(this.get('autopilotSettings') || '{}'); } catch { settings = null; }
+                            if (settings?.intervals && Object.hasOwn(settings.intervals, oldId)) {
+                                settings.intervals[folder.id] = settings.intervals[oldId];
+                                delete settings.intervals[oldId];
+                                this.set('autopilotSettings', JSON.stringify(settings));
+                            }
+                            if (Object.hasOwn(autopilotDraft.intervals, oldId)) {
+                                autopilotDraft.intervals[folder.id] = autopilotDraft.intervals[oldId];
+                                delete autopilotDraft.intervals[oldId];
+                            }
                         }
                         if (wasOpen) treeOpen.add(`${name}:${folder.id}`);
                     }
@@ -1385,21 +1438,77 @@
             this.dirty.add(name);
             if (this.pendingWrite) return;
             this.pendingWrite = true;
-            const write = () => { this.pendingWrite = false; this.flush(); };
+            const write = () => {
+                this.pendingWrite = false;
+                try { this.flush(); } catch (error) { console.error('Unable to save account data:', error); }
+            };
             if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(write);
             else window.setTimeout(write, 0);
         }
         flush() {
             for (const name of this.dirty) {
-                localStorage.setItem(this.prefix + name, JSON.stringify(this[name]));
+                try { localStorage.setItem(this.prefix + name, JSON.stringify(this[name])); }
+                catch (error) {
+                    if (name === 'requestCapture' && error?.name === 'QuotaExceededError') {
+                        console.error('Request capture storage is full:', error);
+                        return false;
+                    }
+                    if (error?.name !== 'QuotaExceededError' || !this.onQuotaExceeded) throw error;
+                    this.onQuotaExceeded();
+                    return false;
+                }
                 this.dirty.delete(name);
             }
+            return true;
         }
         settingsGet(key) {
             return this.settings[key];
         }
         settingSet(key, value) {
             this.settings[key] = value;
+        }
+        openRequestCapture() {
+            const name = 'requestCapture';
+            if (!Object.hasOwn(this, name)) {
+                const raw = this.get(name);
+                const entries = raw === null ? [] : JSON.parse(raw);
+                if (!Array.isArray(entries)) throw new TypeError('Invalid request capture');
+                this[name] = this.observe(name, entries);
+            }
+            return this[name];
+        }
+        openExecutionLog(day) {
+            if (!Number.isSafeInteger(day)) throw new TypeError('Invalid game day');
+            const name = `executionLog:${day}`;
+            if (!Object.hasOwn(this, name)) {
+                const raw = this.get(name);
+                const entries = raw === null ? [] : JSON.parse(raw);
+                if (!Array.isArray(entries)) throw new TypeError('Invalid execution log');
+                this[name] = this.observe(name, entries);
+            }
+            return this[name];
+        }
+        executionLogDays() {
+            const prefix = `${this.prefix}executionLog:`;
+            const days = new Set();
+            for (let index = 0; index < localStorage.length; index++) {
+                const key = localStorage.key(index);
+                if (!key?.startsWith(prefix)) continue;
+                const suffix = key.slice(prefix.length);
+                if (/^\d+$/.test(suffix) && Number.isSafeInteger(Number(suffix))) days.add(Number(suffix));
+            }
+            for (const key of this.dirty) {
+                const match = /^executionLog:(\d+)$/.exec(key);
+                if (match && Number.isSafeInteger(Number(match[1]))) days.add(Number(match[1]));
+            }
+            return [...days].sort((a, b) => a - b);
+        }
+        removeExecutionLog(day) {
+            if (!Number.isSafeInteger(day)) throw new TypeError('Invalid game day');
+            const name = `executionLog:${day}`;
+            this.remove(name);
+            this.dirty.delete(name);
+            delete this[name];
         }
         treeGet(tree, path = []) { return this.getTree(tree).get(path); }
         treeAdd(tree, parentPath, node, index) { return this.getTree(tree).add(parentPath, node, index); }
@@ -1445,6 +1554,20 @@
     //#endregion
 
     //#region Diagnostics
+    // Replay the recorded boss battle locally with the currently loaded game classes.
+    Object.defineProperty(window, 'interfaceBossBattleTest', {
+        configurable: true,
+        value: async () => {
+            const response = await fetch(`${Loader.resourceBaseUrl}classes/boss-battle-test.json`);
+            if (!response.ok) throw new Error('Cannot load boss battle test data');
+            const { battle, expected } = await response.json();
+            const Calculator = await Loader.loadClass('InterfaceBattleCalculator');
+            const actual = await new Calculator(theGame).calculate(battle, 'get_boss');
+            const comparison = { expected, actual };
+            console.info('[Interface] Boss battle test', comparison);
+            return comparison;
+        }
+    });
     // Read-only inspection of titan metadata in the loaded game library.
     Object.defineProperty(window, 'interfaceTitanData', {
         configurable: true,
@@ -1516,12 +1639,14 @@
     // Explicit read-only export for inspecting current pet eligibility rules.
     Object.defineProperty(window, 'interfacePetData', {
         configurable: true,
-        value: async () => {
+        value: async (tableNames = []) => {
             if (!theGame.lib || !gameApi.headers) throw new Error('Game data is not ready; wait for the game to load.');
             const library = theGame.lib;
             return {
                 pets: await gameApi.call('pet_getAll'),
                 petLibrary: library.pet,
+                libraryKeys: Object.keys(library),
+                requestedTables: Object.fromEntries(tableNames.filter(name => Object.hasOwn(library, name)).map(name => [name, library[name]])),
                 relatedTables: Object.fromEntries(Object.entries(library)
                     .filter(([name]) => /pet|favor|patron/i.test(name))),
                 relatedRules: Object.fromEntries(Object.entries(library.rule ?? {})
@@ -1576,37 +1701,80 @@
 
     const changes = new InterfaceChanges();
 
+    const InterfaceRestart = await Loader.loadClass('InterfaceRestart');
+    const InterfaceExecutionLog = await Loader.loadClass('InterfaceExecutionLog');
+
     class InterfaceScript {
         static registry = new Map();
 
-        static register(scriptName, scriptParameter, scriptFunction) {
-            this.registry.set(scriptName, new InterfaceScript(scriptName, scriptParameter, scriptFunction));
+        static register(scriptName, scriptParameter, scriptFunction, logScope) {
+            this.registry.set(scriptName, new InterfaceScript(scriptName, scriptParameter, scriptFunction, logScope));
+            InterfaceRestart.register(scriptName);
         }
 
         static getScript(name) {
             return this.registry.get(name);
         }
 
-        constructor(name, parameter, lambda) {
+        constructor(name, parameter, lambda, logScope) {
             this.name = name;
             this.parameter = parameter;
             this.lambda = lambda;
+            this.logScope = logScope;
         }
 
-        run(ownParameters = {}) {
-            return this.lambda({ ...this.parameter, ...ownParameters, changed: () => changes.add(this.name) });
+        async run(ownParameters = {}) {
+            const recorder = ownParameters.executionLogRecorder;
+            this.logScope.recorder = recorder;
+            try { return await this.lambda({ ...this.parameter, ...ownParameters, changed: () => changes.add(this.name) }); }
+            finally { if (this.logScope.recorder === recorder) this.logScope.recorder = null; }
         }
     }
 
+    const unitCollections = new (await Loader.loadClass('InterfaceUnitCollections'))();
+    const { heroes: interfaceHeroes, titans: interfaceTitans, pets: interfacePets } = unitCollections;
+    const unitStates = {
+        hero: { collection: interfaceHeroes, revision: 0, loaded: -1 },
+        titan: { collection: interfaceTitans, revision: 0, loaded: -1 },
+        pet: { collection: interfacePets, revision: 0, loaded: -1 }
+    };
+    invalidateUnitCollections = () => {
+        for (const state of Object.values(unitStates)) state.revision++;
+    };
+    async function getUnitData(kind) {
+        const state = unitStates[kind];
+        if (!state) throw new TypeError('Invalid unit kind');
+        while (state.loaded !== state.revision) {
+            if (!state.pending) {
+                const revision = state.revision;
+                state.pending = state.collection.refresh({ api: gameApi, assets: gameAssets })
+                    .then(() => { state.loaded = revision; })
+                    .finally(() => { state.pending = null; });
+            }
+            await state.pending;
+        }
+        return Object.fromEntries(Object.values(state.collection).map(unit => [unit.id, unit.properties]));
+    }
+
+    const InterfaceInventoryBoxes = await Loader.loadClass('InterfaceInventoryBoxes');
     for (const name of await Loader.loadList('scripts')) {
         const { source, parameters } = await Loader.loadScript(name);
-        const lambda = eval(`(${source})`);
-        InterfaceScript.register(name, parameters, lambda);
+        const logScope = { recorder: null };
+        const scopedApi = InterfaceExecutionLog.scopedApi(gameApi, () => logScope.recorder);
+        const lambda = eval(`(gameApi => (${source}))`)(scopedApi);
+        InterfaceScript.register(name, parameters, lambda, logScope);
     }
     //#endregion
 
     //#region Read account storage and reconcile trees
     const userStorage = new UserStorage(await userStorageReady, InterfaceScript.registry); // Await the real login and user info retrieval to ensure userStorage is ready for use
+    const RequestCapture = await Loader.loadClass('InterfaceRequestCapture');
+    const requestCapture = new RequestCapture(userStorage);
+    ajax.capture = requestCapture;
+    for (const [key, fallback] of [['rebootCountdown', 10], ['sessionReloadHours', 4]]) {
+        if (userStorage.settingsGet(key) == null)
+            userStorage.settingSet(key, fallback);
+    }
     valkyriesBlessing = userStorage.settingsGet('valkyriesBlessing') === true;
     //#endregion
 
@@ -1698,6 +1866,13 @@
                 entry.timer = setTimeout(() => this.remove(entry.id), this.ttl * 1000);
         }
 
+        finish(id) {
+            const entry = this.entries.get(id);
+            if (!entry) return;
+            entry.pending = false;
+            this.schedule(entry);
+        }
+
         write(text, { id = Symbol(), pending = false } = {}) {
             // Countdown updates reuse id with pending: true; the final update clears pending to start TTL.
             if (!this.ttl && this.overwrite) {
@@ -1719,112 +1894,82 @@
         }
     }
 
-    class CompactExecutionLog {
-        constructor(storage, limit = 131072, recordLimit = 32768, retention = 48 * 60 * 60 * 1000) {
-            Object.assign(this, { storage, limit, recordLimit, retention });
-            this.pending = new Map();
-            try {
-                const saved = JSON.parse(storage.get('executionLog:v1') ?? '[]');
-                this.entries = Array.isArray(saved) ? saved.filter(row => Array.isArray(row) && row.length === 4 &&
-                    typeof row[0] === 'string' && typeof row[1] === 'number' && typeof row[2] === 'string' &&
-                    Array.isArray(row[3]) && row[3].every(event => Array.isArray(event) && event.length === 4 &&
-                        typeof event[0] === 'string' && Array.isArray(event[1]) && event[1].every(bucket => Array.isArray(bucket) && bucket.length === 2 && Number.isSafeInteger(bucket[0]) && Number.isSafeInteger(bucket[1]) && bucket[1] > 0) &&
-                        typeof event[2] === 'number' && typeof event[3] === 'string')) : [];
-            } catch { this.entries = []; }
-            this.trim();
-        }
-        trim() {
-            const cutoff = Date.now() - this.retention;
-            const cutoffHour = Math.floor(cutoff / 3600000);
-            for (const row of this.entries) {
-                for (const event of row[3]) event[1] = event[1].filter(bucket => bucket[0] >= cutoffHour);
-                row[3] = row[3].filter(event => event[1].length);
-            }
-            this.entries = this.entries.filter(row => row[3].length || row[1] >= cutoff);
-            for (const row of this.entries)
-                while (JSON.stringify(row[3]).length > this.recordLimit && row[3].length > 1) row[3].shift();
-            let serialized = JSON.stringify(this.entries);
-            while (serialized.length > this.limit && this.entries.length > 1) {
-                this.entries.shift(); serialized = JSON.stringify(this.entries);
-            }
-            while (serialized.length > this.limit && this.entries.length && this.entries[0][3].length) {
-                this.entries[0][3].shift(); serialized = JSON.stringify(this.entries);
-            }
-            return serialized;
-        }
-        persist() {
-            try { this.storage.set('executionLog:v1', this.trim()); }
-            catch (error) { console.warn('Unable to save execution log:', error); }
-            this.onChange?.();
-        }
-        clear() { this.entries = []; this.pending.clear(); this.persist(); }
-        start(section, name) {
-            this.trim();
-            let row = this.entries.find(item => item[0] === section);
-            if (!row) { row = [section, Date.now(), String(name).slice(0, 128), []]; this.entries.push(row); }
-            else { row[1] = Date.now(); row[2] = String(name).slice(0, 128); }
-            for (const [id, state] of this.pending) if (state.section === section) this.pending.delete(id);
-            this.persist();
-        }
-        write(section, key, text, { id, pending = false } = {}) {
-            this.trim();
-            let row = this.entries.find(item => item[0] === section);
-            if (!row) { this.start(section, section); row = this.entries.find(item => item[0] === section); }
-            const now = Date.now(), raw = String(text), value = raw.length > 24000 ? `${raw.slice(0, 24000)}\n[truncated]` : raw, eventKey = String(key).slice(0, 512);
-            let event = row[3].find(item => item[0] === eventKey);
-            const prior = id !== undefined ? this.pending.get(id) : null;
-            const isNew = !event;
-            if (isNew) { event = [eventKey, [], now, value]; row[3].push(event); }
-            if (isNew || !prior || prior.section !== section || prior.key !== eventKey) {
-                const hour = Math.floor(now / 3600000);
-                let bucket = event[1].find(item => item[0] === hour);
-                if (!bucket) { bucket = [hour, 0]; event[1].push(bucket); }
-                bucket[1]++;
-            }
-            event[2] = now; event[3] = value;
-            if (id !== undefined) {
-                if (pending) this.pending.set(id, { section, key: eventKey });
-                else this.pending.delete(id);
-            }
-            row[1] = now;
-            row[3].splice(row[3].indexOf(event), 1); row[3].push(event);
-            this.entries.splice(this.entries.indexOf(row), 1); this.entries.push(row);
-            this.persist();
-        }
-        text() {
-            this.trim();
-            const stamp = time => { const date = new Date(time), pad = n => String(n).padStart(2, '0'); return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}  ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`; };
-            return this.entries.map(([, time, name, events]) => `${name} (${stamp(time)})\n  ${events.map(([, buckets, eventTime, text]) => { const count = buckets.reduce((sum, bucket) => sum + bucket[1], 0); const message = text === I18N('SCRIPT_CHECKED_NO_ACTION') ? I18N('SCRIPT_DAILY_SKIPPED') : text; return `${stamp(eventTime)} ${message}${count > 1 ? ` ×${count}` : ''}`; }).join('\n  ')}`).join('\n\n');
-        }
-        static diagnostic(value, limit = 10000) {
-            const seen = new WeakSet();
-            try {
-                const json = JSON.stringify(value, (key, item) => {
-                    if (item && typeof item === 'object') {
-                        if (seen.has(item)) return '[circular]';
-                        seen.add(item);
-                    }
-                    return item;
-                }, 2);
-                if (json === undefined) return 'null';
-                return json.length > limit ? `${json.slice(0, limit)}\n[truncated]` : json;
-            } catch { return '[unserializable]'; }
-        }
-    }
     //#region Event handlers
     let autopilotDraft = { enabled: false, idleMinutes: 5, intervals: {} };
-    let currentLog, messageLog, executionLog;
+    let currentLog, messageLog;
+    const executionLog = new InterfaceExecutionLog(userStorage, {
+        getUser: () => memoryStorage.memoryStorage.user?.info,
+        refreshUser: async () => {
+            const info = await gameApi.call('userGetInfo');
+            memoryStorage.set('user', 'info', info);
+            return info;
+        }
+    });
+
+    const logLabels = () => ({ day: I18N('EXECUTION_LOG_GAME_DAY'), first: I18N('EXECUTION_LOG_FIRST_ACTION'),
+        last: I18N('EXECUTION_LOG_LAST_ACTION'), count: I18N('EXECUTION_LOG_COUNT'), accumulated: I18N('EXECUTION_LOG_ACCUMULATED') });
+    const logText = day => executionLog.text(day, {
+        labels: logLabels(), formatTime: value => {
+            const date = new Date(value);
+            const pad = (number, width = 2) => String(number).padStart(width, '0');
+            return `${date.getFullYear()}.${pad(date.getMonth() + 1)}.${pad(date.getDate())}-${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+        },
+        formatWho: value => value, formatScript: value => I18N(`NAV_${value}`)
+    });
+    const logFilename = day => {
+        const nickname = String(memoryStorage.memoryStorage.user?.info?.name || memoryStorage.memoryStorage.user?.info?.id || 'account')
+            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'account';
+        return `${nickname}-executionLog-${day}.txt`;
+    };
+    let quotaSave = null;
+    userStorage.onQuotaExceeded = () => {
+        if (!userStorage.settingsGet('executionLogAutoExport') || quotaSave) return;
+        quotaSave = (async () => {
+            while (true) {
+                const archived = await executionLog.archiveOldest(async (day, content) =>
+                    (await bridge.saveExecutionLog(logFilename(day), content)).completed === true, logText);
+                if (!archived) throw new Error('Unable to archive the oldest execution log');
+                if (userStorage.flush()) return;
+            }
+        })().catch(error => { console.error('Unable to archive execution log:', error); return false; })
+            .finally(() => { quotaSave = null; });
+    };
+
+    async function logBlockStart(block, version = null) {
+        try { return await executionLog.beginBlock(block, Date.now(), version); }
+        catch (error) { console.error('Unable to start execution log block:', error); return null; }
+    }
+
+    function logRestart(reason, block) {
+        const labels = { timer: 'RESTART_REASON_TIMER', manual: 'RESTART_REASON_MANUAL', changes: 'RESTART_REASON_CHANGES', gameModal: 'RESTART_REASON_GAME_MODAL' };
+        const info = memoryStorage.memoryStorage.user?.info;
+        const day = [info?.nextDayTs, info?.nextServerDayTs].map(value => executionLog.dayKey(value)).find(value => value !== null);
+        if (day === undefined) { console.error('Unable to record restart: game day boundary unavailable'); return; }
+        executionLog.begin(day, `${I18N('NAV_RESTART')}: ${I18N(labels[reason])}${block ? `: ${I18N(block)}` : ''}`);
+    }
 
     function updateLogButtons() {
-        const empty = !executionLog.entries.some(row => row[3].length);
+        const empty = !userStorage.executionLogDays().length;
         document.getElementById('interfaceLogSave').disabled = empty;
         document.getElementById('interfaceLogClear').disabled = empty;
     }
 
-    function onLogClear() { executionLog.clear(); }
+    function onLogClear() { for (const day of userStorage.executionLogDays()) executionLog.remove(day); updateLogButtons(); }
+
+    function onRequestCaptureSave() {
+        const blob = new Blob([requestCapture.export()], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `requests-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function onRequestCaptureClear() { requestCapture.clear(); }
 
     function onLogSave() {
-        const blob = new Blob(['\uFEFF', executionLog.text()], { type: 'text/plain;charset=utf-8' });
+        const blob = new Blob(['\uFEFF', userStorage.executionLogDays().map(logText).join('\n\n')], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         const nickname = String(memoryStorage.memoryStorage.user?.info?.name || memoryStorage.memoryStorage.user?.info?.id || 'account')
@@ -1832,17 +1977,18 @@
         link.href = url;
         link.download = `${nickname}-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
         link.click();
-        executionLog.clear();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     function onLanguageChange(event) {
         const language = event.currentTarget.value;
-        if (language !== '__reload') {
-            userStorage.settingSet('language', language);
-            userStorage.flush();
-        }
+        userStorage.settingSet('language', language);
+        userStorage.flush();
         location.reload();
+    }
+
+    function onRestartRun() {
+        InterfaceRestart.reset('manual');
     }
 
     function onMenuClick(event) {
@@ -1859,6 +2005,19 @@
             form.elements.valkyriesBlessing.checked = userStorage.settingsGet('valkyriesBlessing') === true;
             form.elements.messageTTL.value = userStorage.settingsGet('messageTTL') ?? 0;
             form.elements.messageLimit.value = userStorage.settingsGet('messageLimit') ?? 20;
+            form.elements.executionLogAutoExport.checked = userStorage.settingsGet('executionLogAutoExport') === true;
+        } else if (section.id === 'restartSection') {
+            const form = section.querySelector('form');
+            form.elements.rebootCountdown.value = userStorage.settingsGet('rebootCountdown');
+            form.elements.sessionReloadHours.value = userStorage.settingsGet('sessionReloadHours');
+            form.elements.restartOnGameModal.checked = userStorage.settingsGet('restartOnGameModal') === true;
+            restartPageSelected = new Set();
+            const collect = nodes => nodes.forEach(node => {
+                if (node.restartSelected) restartPageSelected.add(restartNodeKey(node));
+                if (Array.isArray(node.children)) collect(node.children);
+            });
+            collect(userStorage.restartTree);
+            document.getElementById('restartPageTree').refresh();
         } else if (section.id === 'autopilotSection') {
             let saved;
             try { saved = JSON.parse(userStorage.get('autopilotSettings') || '{}'); } catch { saved = {}; }
@@ -1935,10 +2094,67 @@
         userStorage.settingSet('valkyriesBlessing', valkyriesBlessing);
         userStorage.settingSet('messageTTL', ttl);
         userStorage.settingSet('messageLimit', limit);
+        userStorage.settingSet('executionLogAutoExport', form.elements.executionLogAutoExport.checked);
+        userStorage.settingSet('requestCaptureEnabled', form.elements.requestCaptureEnabled.checked);
+        userStorage.settingSet('requestCaptureMethods', form.elements.requestCaptureMethods.value.trim());
         messageLog.setTTL(ttl);
         currentLog.setLimit(limit);
         userStorage.flush();
         onPanelClose(event);
+    }
+
+    let restartPageSelected = new Set();
+    function onRestartPageChange(event) {
+        const key = event.currentTarget.value;
+        if (event.currentTarget.checked) {
+            restartPageSelected.add(key);
+            const find = nodes => {
+                for (const node of nodes) {
+                    if (restartNodeKey(node) === key && Array.isArray(node.children)) {
+                        const select = children => children.forEach(child => {
+                            restartPageSelected.add(restartNodeKey(child));
+                            if (Array.isArray(child.children)) select(child.children);
+                        });
+                        select(node.children);
+                        return true;
+                    }
+                    if (Array.isArray(node.children) && find(node.children)) return true;
+                }
+                return false;
+            };
+            find(userStorage.restartTree);
+        } else restartPageSelected.delete(key);
+        const save = nodes => nodes.forEach(node => {
+            node.restartSelected = restartPageSelected.has(restartNodeKey(node));
+            if (Array.isArray(node.children)) save(node.children);
+        });
+        save(userStorage.restartTree);
+        userStorage.flush();
+        document.getElementById('restartPageTree').refresh();
+    }
+    function onRestartSettingChange(event) {
+        const input = event.currentTarget;
+        if (input.type === 'checkbox') {
+            userStorage.settingSet(input.name, input.checked);
+            userStorage.flush();
+            if (input.name === 'restartOnGameModal') InterfaceRestart.updateGameModalObserver();
+            return;
+        }
+        const value = Number(input.value);
+        if (input.value === '' || !Number.isInteger(value) || value < Number(input.min) ||
+            (input.max !== '' && value > Number(input.max))) return;
+        userStorage.settingSet(input.name, value);
+        userStorage.flush();
+        if (input.name === 'sessionReloadHours') InterfaceRestart.schedule();
+    }
+    function restartSelection() {
+        const selected = new Set();
+        const collect = nodes => nodes.forEach(node => {
+            if (node.restartSelected) selected.add(restartNodeKey(node));
+            if (Array.isArray(node.children)) collect(node.children);
+        });
+        collect(userStorage.restartTree);
+        return selected;
     }
 
     function onInterfaceToggle() {
@@ -2025,22 +2241,7 @@
     function onRemoveTreeItem(event) {
         const item = treeItem(event.currentTarget);
         if (!item) return;
-        const removed = userStorage.treeRemove(item.tree, item.path);
-        if (item.tree === 'scriptTree' && Array.isArray(removed.children)) {
-            const restartPath = treePath(item.tree, 'RESTART');
-            if (restartPath?.length === 1) {
-                const restart = userStorage.treeGet(item.tree, restartPath);
-                const selected = new Set(Array.isArray(restart.params?.scripts) ? restart.params.scripts : []);
-                const selectScripts = nodes => {
-                    for (const node of nodes) {
-                        if (Array.isArray(node.children)) selectScripts(node.children);
-                        else if (node.scriptName && node.scriptName !== 'RESTART') selected.add(`script:${node.scriptName}`);
-                    }
-                };
-                selectScripts(removed.children);
-                userStorage.treeSetParam(item.tree, 'RESTART', 'scripts', [...selected]);
-            }
-        }
+        userStorage.treeRemove(item.tree, item.path);
         refreshTree(item.tree);
     }
 
@@ -2063,18 +2264,75 @@
         refreshTree(item.tree);
     }
 
+    let treeDrag = null, treeDropPreview = null, treeDropMarker = null;
+    function clearTreeDropPreview() {
+        treeDropMarker?.remove();
+        treeDropMarker = null;
+        document.querySelector('.interface-tree-drop-inside')?.classList.remove('interface-tree-drop-inside');
+        treeDropPreview = null;
+    }
+
     function onTreeDragStart(event) {
         if (event.target.closest('button, input, select, a')) { event.preventDefault(); return; }
         const item = treeItem(event.currentTarget);
         if (!item) return;
+        treeDrag = { tree: item.tree, id: item.node.scriptName || item.node.id };
         event.stopPropagation();
-        event.dataTransfer.setData('text/plain', JSON.stringify({ tree: item.tree, id: item.node.scriptName || item.node.id }));
+        event.dataTransfer.setData('text/plain', JSON.stringify(treeDrag));
         event.dataTransfer.effectAllowed = 'move';
     }
 
     function onTreeDragOver(event) {
+        if (!treeDrag || treeForSection(event.currentTarget) !== treeDrag.tree) return;
         event.preventDefault();
         event.stopPropagation();
+        if (treeDropMarker) {
+            const box = treeDropMarker.getBoundingClientRect();
+            if (event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom) return;
+        }
+        const source = treePath(treeDrag.tree, treeDrag.id);
+        if (!source) { clearTreeDropPreview(); return; }
+        const target = event.currentTarget.tagName === 'LI' ? treeItem(event.currentTarget) : null;
+        let parent = [], index, mode = 'end';
+        if (target) {
+            const name = event.currentTarget.querySelector(':scope > div > .interface-script-name');
+            const controls = event.currentTarget.querySelector(':scope > div > .interface-script-actions');
+            const box = event.currentTarget.getBoundingClientRect();
+            const bottom = Math.max(name?.getBoundingClientRect().bottom ?? box.top, controls?.getBoundingClientRect().bottom ?? box.top);
+            const relative = (event.clientY - box.top) / Math.max(bottom - box.top, 1);
+            if (Array.isArray(target.node.children) && relative > 0.15 && relative < 0.85) {
+                parent = target.path;
+                mode = 'inside';
+            } else {
+                parent = target.path.slice(0, -1);
+                mode = relative >= 0.5 ? 'after' : 'before';
+                index = target.path[target.path.length - 1] + (mode === 'after' ? 1 : 0);
+            }
+        } else if (event.currentTarget.matches('ul.interface-tree-children')) {
+            const folder = treeItem(event.currentTarget);
+            if (!folder || !Array.isArray(folder.node.children)) { clearTreeDropPreview(); return; }
+            parent = folder.path;
+        }
+        if (parent.length >= source.length && source.every((part, i) => parent[i] === part)) {
+            clearTreeDropPreview();
+            return;
+        }
+        const host = event.currentTarget;
+        if (treeDropPreview?.host === host && treeDropPreview.mode === mode) return;
+        clearTreeDropPreview();
+        treeDropPreview = { host, mode, parent, index };
+        if (mode === 'inside') {
+            host.classList.add('interface-tree-drop-inside');
+            treeDropMarker = document.createElement('div');
+            treeDropMarker.className = 'interface-tree-inside-marker';
+            host.firstElementChild.append(treeDropMarker);
+        } else {
+            treeDropMarker = document.createElement('li');
+            treeDropMarker.className = 'interface-tree-drop-marker';
+            if (mode === 'before') host.before(treeDropMarker);
+            else if (mode === 'after') host.after(treeDropMarker);
+            else host.append(treeDropMarker);
+        }
     }
 
     function onTreeDrop(event) {
@@ -2086,18 +2344,10 @@
         if (!tree || dragged.tree !== tree) return;
         const source = treePath(tree, dragged.id);
         if (!source) return;
-        const target = event.currentTarget.tagName === 'LI' ? treeItem(event.currentTarget) : null;
-        let parent = [], index;
-        if (target) {
-            const box = event.currentTarget.getBoundingClientRect();
-            const relative = (event.clientY - box.top) / Math.max(box.height, 1);
-            if (Array.isArray(target.node.children) && relative > 0.25 && relative < 0.75) {
-                parent = target.path;
-            } else {
-                parent = target.path.slice(0, -1);
-                index = target.path[target.path.length - 1] + (relative >= 0.5 ? 1 : 0);
-            }
-        }
+        const preview = treeDropPreview;
+        clearTreeDropPreview();
+        if (!preview) return;
+        const { parent, index } = preview;
         try { userStorage.treeMove(tree, source, parent, index); }
         catch (error) { if (!(error instanceof RangeError)) throw error; return; }
         refreshTree(tree);
@@ -2137,53 +2387,161 @@
     }
 
     const incompleteScripts = new Set([
-        'ADVENTURE', 'ADVENTURE_RAID', 'ADVENTURE_SOLO', 'ASGARD_MINIONS',
-        'BOSS', 'CAMPAIGN', 'CLAN_DUNGEON', 'ENERGY_BOXES', 'HERO_SKILLS',
+        'ADVENTURE', 'ADVENTURE_SOLO', 'ASGARD_MINIONS',
+        'BOSS', 'CAMPAIGN', 'CLAN_DUNGEON', 'HERO_SKILLS', 'INVENTORY_BOXES',
         'HERO_TITAN_GIFT', 'HERO_UPGRADE', 'HERO_XP', 'NEW_YEAR_GIFTS',
-        'RESTART', 'SOUL_ATRIUM_REFILL', 'SOUL_ATRIUM_REWARDS', 'SOUL_ATRIUM_SUMMON',
-        'TITAN_ARENA', 'TITAN_ARENA_REWARDS', 'TOWER'
+        'TITAN_ARENA', 'TOWER', 'EPIC_BRAWL', 'DAILY_QUESTS', 'BUY_OUTLAND', 'SEERGAME', 'CLAN_STAT',
+        'CHANGE_MAP', 'OASLO_TOOL', 'ARCHDEMON', 'FURNACE_OF_SOULS', 'PUMPKINS', 'TIDY_INVENTORY'
     ]);
 
     let activeManualScript = null;
 
     async function runManualNodes(nodes, token, context, tree = 'scriptTree') {
+        let succeeded = true;
         for (const node of nodes) {
-            if (token.stopped) return;
+            if (token.stopped) return false;
             if (Array.isArray(node.children)) {
-                if (node.enabled !== false) await runManualNodes(node.children, token, context, tree);
+                if (node.enabled !== false && !await runManualNodes(node.children, token, context, tree)) succeeded = false;
                 continue;
             }
             if (!node.scriptName || (tree === 'scriptTree' ? node.params?.enabled !== true : node.enabled === false)) continue;
-            await runManualNode(node, token, context, tree);
+            if (!await runManualNode(node, token, context, tree)) succeeded = false;
         }
+        return succeeded && !token.stopped;
     }
 
     async function runManualNode(node, token, context, tree = 'scriptTree') {
         const section = node.scriptName;
-        executionLog.start(section, I18N(`NAV_${section}`));
-        const report = (key, value) => {
+        const scriptName = I18N(`NAV_${section}`);
+        const messageId = messageLog.write(scriptName, { pending: true });
+        const captureScope = requestCapture.beginScript(section);
+        let reportedFailure = false;
+        const disableScript = () => {
+            for (const name of ['scriptTree', 'startTree', 'autoTree']) {
+                const path = treePath(name, section);
+                if (!path) continue;
+                if (name === 'scriptTree') userStorage.scriptSet(section, 'enabled', false);
+                else {
+                    userStorage.treeGet(name, path).enabled = false;
+                    userStorage.treeChangeFolders(name, path.slice(0, -1));
+                }
+                refreshTree(name);
+            }
+            userStorage.flush();
+        };
+        const executionLogRecorder = token.logContext ? executionLog.rewardRecorder(token.logContext, section) : null;
+        const actionReports = {
+            HERO_SKILLS: 'SCRIPT_SKILLS_UPGRADED',
+            HERO_TITAN_GIFT: 'SCRIPT_SKILLS_UPGRADED',
+            HERO_ARTIFACT_UPGRADE: 'SCRIPT_COSMETIC_UPGRADED',
+            HERO_SKIN_UPGRADE: 'SCRIPT_COSMETIC_UPGRADED',
+            TITAN_ARTIFACT_UPGRADE: 'SCRIPT_COSMETIC_UPGRADED',
+            PET_STONES: 'SCRIPT_COSMETIC_UPGRADED',
+            PET_XP: 'SCRIPT_COSMETIC_UPGRADED',
+            ENERGY_BOTTLES: 'SCRIPT_RESOURCE_OPENED',
+            EPIC_BRAWL: 'SCRIPT_RESOURCE_OPENED',
+            ADVENTURE_RAID: 'SCRIPT_ADVENTURE_RAID_DONE',
+            NEW_YEAR_GIFTS: 'SCRIPT_NEW_YEAR_GIFT_OPENED',
+            POWER_TOURNAMENT_REWARDS: 'SCRIPT_POWER_TOURNAMENT_COLLECTED',
+            SEND_GUILD_GIFTS: 'SCRIPT_GUILD_GIFTS_SENT'
+        };
+        const eventReports = {
+            BOSS: ['SCRIPT_BOSS_WON', 'SCRIPT_BOSS_RAIDED'],
+            EXPEDITIONS: ['SCRIPT_EXPEDITION_SENT'],
+            QUEST_REWARDS: ['SCRIPT_SHOWCASE_COLLECTED'],
+            SUBSCRIPTION_GIFT: ['SCRIPT_FREE_GIFT_COLLECTED'],
+            TOWER: ['SCRIPT_TOWER_FAST_COLLECTED']
+        };
+        let previousActions = 0;
+        let previousProgress = 0;
+        let pendingLog = Promise.resolve();
+        const report = (key, value, options = {}) => {
+            if (key === 'SCRIPT_NOTHING_TO_COLLECT') return;
+            if (executionLogRecorder && section === 'TITAN_ARENA' && [
+                'SCRIPT_TITAN_ARENA_TIER', 'SCRIPT_TITAN_ARENA_CALCULATING', 'SCRIPT_TITAN_ARENA_FINISHING',
+                'SCRIPT_TITAN_ARENA_SCORE', 'SCRIPT_TITAN_ARENA_NO_WIN', 'SCRIPT_TITAN_ARENA_REWARDS_COLLECTED'
+            ].includes(key)) {
+                const response = { code: key, message: I18N(key), ...(value === undefined ? {} : { value }) };
+                pendingLog = pendingLog.then(() => executionLogRecorder(null, { method: 'status', response }))
+                    .catch(error => console.error('Execution log could not record status:', error));
+            }
+            if (executionLogRecorder && options.error) {
+                const error = options.error;
+                const response = {
+                    name: String(error?.name ?? 'Error'),
+                    message: String(error?.message ?? error),
+                    source: String(value ?? ''),
+                    ...(error?.rpcMethod ? { rpcMethod: String(error.rpcMethod) } : {}),
+                    ...(error?.rpcErrorName ? { rpcErrorName: String(error.rpcErrorName) } : {})
+                };
+                pendingLog = pendingLog.then(() => executionLogRecorder(null, { method: 'error', response }))
+                    .catch(error => console.error('Execution log could not record error:', error));
+            }
+            if (options.error) {
+                reportedFailure = true;
+                requestCapture.failScript(captureScope, options.error);
+            }
+            let amount = 0;
+            if (actionReports[section] === key && Number.isSafeInteger(value) && value > previousActions) {
+                amount = value - previousActions;
+                previousActions = value;
+            } else if (eventReports[section]?.includes(key)) amount = 1;
+            else if ((section === 'COMMUNITY_GIFTS' && key === 'SCRIPT_COMMUNITY_GIFTS_COLLECTED') ||
+                (section === 'ITEM_EXCHANGE' && key === 'SCRIPT_EXCHANGE_PROGRESS')) {
+                const match = /^(\d+)\/(\d+)$/.exec(String(value));
+                const progress = match ? Number(match[1]) : 0;
+                if (Number.isSafeInteger(progress) && progress > previousProgress) {
+                    amount = section === 'COMMUNITY_GIFTS' ? progress - previousProgress : 1;
+                    previousProgress = progress;
+                }
+            }
+            if (executionLogRecorder && amount > 0) {
+                pendingLog = pendingLog.then(() => executionLogRecorder(amount))
+                    .catch(error => console.error('Execution log could not record action:', error));
+            }
             const text = `${I18N(key)}${value === undefined ? '' : `: ${value}`}`;
-            currentLog.write(text);
-            messageLog.write(text);
-            executionLog.write(section, key, text);
+            if (!options.logOnly && key !== 'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED' &&
+                !(key === 'SCRIPT_COMMUNITY_GIFTS_COLLECTED' && /^0\//.test(String(value))))
+                currentLog.write(`${I18N(`NAV_${section}`)} — ${value === undefined ? I18N(key) : value}`, { id: section });
+            if (!options.logOnly) messageLog.write(`${scriptName} — ${text}`, { id: messageId, pending: true });
         };
         try {
-            let scriptContext = context;
-            if (section === 'RESTART') {
-                const path = treePath(tree, section);
-                const parent = path && userStorage.treeGet(tree, path.slice(0, -1));
-                const siblings = Array.isArray(parent) ? parent : parent?.children;
-                scriptContext = { ...context, restartNodes: restartNodes(siblings ?? []) };
-            }
-            const result = await InterfaceScript.getScript(section).run({ ...(tree === 'scriptTree' ? {} : userStorage.scriptGet(section)), ...node.params, report, token, context: scriptContext });
+            const result = await InterfaceScript.getScript(section).run({ ...(tree === 'scriptTree' ? {} : userStorage.scriptGet(section)), ...node.params, report, token, context, executionLogRecorder });
             if (token.stopped) report('SCRIPT_STOPPED');
             else if (result) report(result);
+            if (!token.stopped && executionLogRecorder && new Set([
+                'SCRIPT_ADVENTURE_NO_WIN', 'SCRIPT_ASGARD_INCOMPLETE_TEAM', 'SCRIPT_DUNGEON_NO_TEAM',
+                'SCRIPT_DUNGEON_NO_SAFE_WIN', 'SCRIPT_DUNGEON_NO_WIN', 'SCRIPT_TITAN_ARENA_NO_WIN',
+                'SCRIPT_TOWER_NEEDS_BATTLE', 'SCRIPT_TOWER_UNSAFE_BATTLE', 'SCRIPT_NOT_IMPLEMENTED'
+            ]).has(result)) {
+                try { await executionLogRecorder(null, { method: 'status', response: { code: result, message: I18N(result) } }); }
+                catch (error) { console.error('Execution log could not record status:', error); }
+            }
+            await pendingLog;
+            if (reportedFailure || result === 'SCRIPT_NOT_IMPLEMENTED') disableScript();
+            return !token.stopped && !reportedFailure && result !== 'SCRIPT_NOT_IMPLEMENTED';
         } catch (error) {
+            requestCapture.failScript(captureScope, error);
+            await pendingLog;
             console.error('Script execution failed:', error);
+            if (executionLogRecorder) {
+                try {
+                    await executionLogRecorder(null, { method: 'error', response: {
+                        name: String(error?.name ?? 'Error'),
+                        message: String(error?.message ?? error),
+                        ...(error?.rpcMethod ? { rpcMethod: String(error.rpcMethod) } : {}),
+                        ...(error?.rpcErrorName ? { rpcErrorName: String(error.rpcErrorName) } : {})
+                    } });
+                } catch (logError) { console.error('Execution log could not record script error:', logError); }
+            }
+            disableScript();
             const text = error?.message?.startsWith('SCRIPT_') ? I18N(error.message) : String(error?.message ?? error);
-            currentLog.write(text);
-            messageLog.write(text);
-            executionLog.write(section, 'error', text);
+            currentLog.write(`${I18N(`NAV_${section}`)} — ${text}`, { id: section });
+            messageLog.write(`${scriptName} — ${text}`, { id: messageId, pending: true });
+            return false;
+        } finally {
+            messageLog.finish(messageId);
+            requestCapture.endScript(captureScope);
         }
     }
 
@@ -2191,21 +2549,21 @@
         const button = event.currentTarget;
         const item = treeItem(button);
         if (!item || !item.node.scriptName) return;
-        await runManualSelection(button, `${item.tree}:script:${item.node.scriptName}`, token => runManualNode(item.node, token, {}, item.tree));
+        await runManualSelection(button, `${item.tree}:script:${item.node.scriptName}`, token => runManualNode(item.node, token, {}, item.tree), `${I18N('MENU_SCRIPTS')}: ${I18N(`NAV_${item.node.scriptName}`)}`);
     }
 
     async function onManualFolderRun(event) {
         const button = event.currentTarget;
         const item = treeItem(button);
         if (!item || !Array.isArray(item.node.children)) return;
-        await runManualSelection(button, `${item.tree}:folder:${item.node.id}`, token => runManualNodes(item.node.children, token, {}, item.tree));
+        await runManualSelection(button, `${item.tree}:folder:${item.node.id}`, token => runManualNodes(item.node.children, token, {}, item.tree), `${I18N('MENU_SCRIPTS')}: ${item.node.name || I18N('SCRIPT_SEQUENCE_NAME')}`);
     }
 
     async function onManualAllRun(event) {
         await runManualSelection(event.currentTarget, 'all', token => runManualNodes(userStorage.scriptTree, token, {}));
     }
 
-    async function runManualSelection(button, name, execute) {
+    async function runManualSelection(button, name, execute, who = I18N('MENU_SCRIPTS')) {
         if (activeManualScript) {
             if (activeManualScript.name !== name) return;
             activeManualScript.stopped = true;
@@ -2214,33 +2572,88 @@
         }
         const token = { stopped: false, name };
         activeManualScript = token;
+        token.logContext = await logBlockStart(who);
+        updateLogButtons();
         button.textContent = String.fromCodePoint(9632);
         button.title = I18N('SCRIPT_STOP');
         try {
-            await execute(token);
+            if (!token.stopped) await execute(token);
         } finally {
-            activeManualScript = null;
-            button.textContent = String.fromCodePoint(9654);
-            button.title = I18N('SCRIPT_RUN_CONFIGURED');
+            if (token.logContext) executionLog.endBlock(token.logContext);
+            try { await InterfaceRestart.check(restartSelection(), 'MENU_SCRIPTS'); }
+            finally {
+                activeManualScript = null;
+                button.textContent = String.fromCodePoint(9654);
+                button.title = I18N('SCRIPT_RUN_CONFIGURED');
+            }
         }
     }
 
     let automaticPaused = false;
     let lastPlayerActivity = Date.now();
-    let autopilotTimer = null;
+    let startupComplete = false;
+    let autopilotRetryAt = 0;
+    const executionTasks = new Tasks();
+    const sessionReloadTask = executionTasks.add('sessionReload');
+    const autopilotTask = executionTasks.add('autopilot').callFunction(runAutopilot);
+    InterfaceRestart.initialize({
+        storage: userStorage, changes, timer: sessionReloadTask, confirm: confirmRestart,
+        stop: () => {
+            if (activeManualScript) activeManualScript.stopped = true;
+            executionTasks.stop('startup');
+            autopilotTask.stop();
+            sessionReloadTask.stop();
+        },
+        onReset: logRestart,
+        waitForStorage: async () => quotaSave ? (await quotaSave) !== false : true,
+        startedAt: sessionStartedAt
+    });
+    executionTasks.add('startup').callFunction(runStartupTree).repeatWhile(() => !startupComplete, 500);
+    autopilotTask.listen('playerActivity', event => onPlayerActivity(event.detail[0]));
+    executionTasks.sendTo({ playerActivity: ['autopilot'] });
 
     function getAutopilotSettings() {
         try { return JSON.parse(userStorage.get('autopilotSettings') || '{}'); }
         catch { return {}; }
     }
 
+    function readAutopilotProgress() {
+        try {
+            const state = JSON.parse(userStorage.get('autopilotProgress') || '{}');
+            return state && typeof state === 'object' && !Array.isArray(state) ? state : {};
+        } catch { return {}; }
+    }
+
+    function autopilotInterval(node, settings) {
+        const id = node.scriptName || node.id;
+        const value = Number(settings.intervals?.[id] ?? 5);
+        return Number.isFinite(value) && value >= 0 ? value * 60000 : 300000;
+    }
+
+    function autopilotDueAt(node, settings, progress) {
+        const id = node.scriptName || node.id;
+        const entry = progress.completed?.[id];
+        if (!entry || !Number.isFinite(Number(entry.finished))) return 0;
+        const interval = autopilotInterval(node, settings);
+        if (interval > 0) return Number(entry.finished) + interval;
+        const info = memoryStorage.memoryStorage.user?.info ?? {};
+        const boundary = Number(entry.dayUntil) || [info.nextDayTs, info.nextServerDayTs]
+            .map(value => Number(value) * 1000)
+            .find(value => Number.isFinite(value) && value > Number(entry.finished));
+        return boundary || Infinity;
+    }
+
     function scheduleAutopilot() {
-        clearTimeout(autopilotTimer);
+        autopilotTask.stop();
         const settings = getAutopilotSettings();
         if (automaticPaused || settings.enabled !== true) return;
         const idleMs = Math.max(5, Number(settings.idleMinutes) || 5) * 60000;
-        const wait = Math.max(0, lastPlayerActivity + idleMs - Date.now());
-        autopilotTimer = setTimeout(() => void runAutopilot(), wait);
+        const progress = readAutopilotProgress();
+        const roots = userStorage.autoTree.filter(node => node.enabled !== false && (node.scriptName || Array.isArray(node.children)));
+        const next = Math.min(...roots.map(node => autopilotDueAt(node, settings, progress)));
+        const due = Number.isFinite(next) ? Math.max(next, autopilotRetryAt) : Date.now() + 60000;
+        const wait = Math.max(0, Math.max(lastPlayerActivity + idleMs, due) - Date.now());
+        autopilotTask.timeout(Math.min(wait, 2147483647)).start();
     }
 
     async function runAutopilot() {
@@ -2249,25 +2662,38 @@
         const idleMs = Math.max(5, Number(settings.idleMinutes) || 5) * 60000;
         if (Date.now() - lastPlayerActivity < idleMs) { scheduleAutopilot(); return; }
         if (activeManualScript || !gameApi.headers || !theGame.lib) {
-            autopilotTimer = setTimeout(() => void runAutopilot(), 1000);
+            autopilotTask.stop().timeout(1000).start();
             return;
         }
         const token = { stopped: false, name: 'autopilot', playerInterrupted: false };
-        const initialRevision = changes.revision;
         activeManualScript = token;
+        token.logContext = await logBlockStart(I18N('MENU_AUTOPILOT'));
+        updateLogButtons();
         try {
-            await runManualNodes(userStorage.autoTree, token, {}, 'autoTree');
+            const progress = readAutopilotProgress();
+            progress.completed ??= {};
+            const context = {};
+            for (const node of userStorage.autoTree) {
+                if (token.stopped) break;
+                if (node.enabled === false || (!node.scriptName && !Array.isArray(node.children))) continue;
+                if (autopilotDueAt(node, settings, progress) > Date.now()) continue;
+                const id = node.scriptName || node.id;
+                const succeeded = await runManualNodes([node], token, context, 'autoTree');
+                if (token.stopped) break;
+                if (!succeeded) { autopilotRetryAt = Date.now() + 60000; continue; }
+                const now = Date.now();
+                const info = memoryStorage.memoryStorage.user?.info ?? {};
+                const dayUntil = [info.nextDayTs, info.nextServerDayTs].map(value => Number(value) * 1000)
+                    .find(value => Number.isFinite(value) && value > now) ?? null;
+                progress.completed[id] = { finished: now, dayUntil };
+                userStorage.set('autopilotProgress', JSON.stringify(progress));
+            }
         } catch (error) {
             console.error('Autopilot execution failed:', error);
         } finally {
-            if (activeManualScript === token) activeManualScript = null;
-        }
-        if (token.playerInterrupted && changes.revision > initialRevision) {
-            automaticPaused = true;
-            const node = userStorage.treeFindScript('autoTree', 'RESTART');
-            const countdown = node?.params?.rebootCountdown ?? userStorage.scriptGet('RESTART', 'rebootCountdown') ?? InterfaceScript.getScript('RESTART')?.parameter?.rebootCountdown ?? 10;
-            if (await confirmRestart(countdown, { stopped: false })) location.reload();
-            return;
+            if (token.logContext) executionLog.endBlock(token.logContext);
+            try { await InterfaceRestart.check(restartSelection(), 'MENU_AUTOPILOT'); }
+            finally { if (activeManualScript === token) activeManualScript = null; }
         }
         if (!token.playerInterrupted) lastPlayerActivity = Date.now();
         scheduleAutopilot();
@@ -2275,6 +2701,7 @@
 
     function onPlayerActivity(event) {
         if (!event.isTrusted) return;
+        invalidateUnitCollections();
         lastPlayerActivity = Date.now();
         if (activeManualScript?.name === 'autopilot') {
             activeManualScript.playerInterrupted = true;
@@ -2284,18 +2711,22 @@
     }
 
     async function runStartupTree() {
-        if (!gameApi.headers || !theGame.lib || activeManualScript) {
-            setTimeout(() => void runStartupTree(), 500);
-            return;
-        }
+        if (!gameApi.headers || !theGame.lib || activeManualScript) return;
         const token = { stopped: false, name: 'startup' };
         activeManualScript = token;
+        token.logContext = await logBlockStart(I18N('MENU_STARTUP'), manifest.version);
+        updateLogButtons();
         try { await runManualNodes(userStorage.startTree, token, {}, 'startTree'); }
         catch (error) { console.error('Startup execution failed:', error); }
         finally {
-            if (activeManualScript === token) activeManualScript = null;
-            lastPlayerActivity = Date.now();
-            scheduleAutopilot();
+            if (token.logContext) executionLog.endBlock(token.logContext);
+            try { await InterfaceRestart.check(restartSelection(), 'MENU_STARTUP'); }
+            finally {
+                if (activeManualScript === token) activeManualScript = null;
+                startupComplete = true;
+                lastPlayerActivity = Date.now();
+                scheduleAutopilot();
+            }
         }
     }
 
@@ -2309,9 +2740,9 @@
         const deadline = Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : 0;
         dialog.returnValue = 'cancel';
         return new Promise(resolve => {
-            let timer;
+            let countdownTask;
             const finish = () => {
-                clearInterval(timer);
+                countdownTask?.stop();
                 dialog.removeEventListener('close', finish);
                 content.hidden = true;
                 resolve(dialog.returnValue === 'go' && !token.stopped);
@@ -2323,51 +2754,18 @@
             };
             dialog.addEventListener('close', finish);
             dialog.showModal();
-            timer = setInterval(update, 250);
-            update();
+            countdownTask = new Task().callFunction(update).repeatWhile(() => dialog.open, 250);
+            countdownTask.start();
         });
     }
 
-    let scriptSettings = { tree: '', name: '', entries: [], restartTree: null };
-
-    function restartNodes(nodes) {
-        return nodes.flatMap(node => {
-            if (Array.isArray(node.children)) return [{ id: node.id, name: node.name, children: restartNodes(node.children) }];
-            return node.scriptName && node.scriptName !== 'RESTART' ? [{ scriptName: node.scriptName }] : [];
-        });
-    }
+    let scriptSettings = { tree: '', name: '', entries: [] };
 
     function restartNodeKey(node) {
         return node.scriptName ? `script:${node.scriptName}` : `folder:${node.id}`;
     }
 
-    function onRestartSelectionChange(event) {
-        const selected = scriptSettings.restartSelected;
-        const key = event.currentTarget.value;
-        if (event.currentTarget.checked) {
-            selected.add(key);
-            const selectDescendants = nodes => {
-                for (const node of nodes) {
-                    if (restartNodeKey(node) === key && node.children) {
-                        const selectAll = children => {
-                            for (const child of children) {
-                                selected.add(restartNodeKey(child));
-                                if (child.children) selectAll(child.children);
-                            }
-                        };
-                        selectAll(node.children);
-                        return true;
-                    }
-                    if (node.children && selectDescendants(node.children)) return true;
-                }
-                return false;
-            };
-            selectDescendants(scriptSettings.restartTree.get());
-        } else selected.delete(key);
-        document.getElementById('restartSettingsTree').refresh();
-    }
-
-    function onScriptConfigure(event) {
+    async function onScriptConfigure(event) {
         const item = treeItem(event.currentTarget);
         if (!item?.node.scriptName) return;
         const script = InterfaceScript.getScript(item.node.scriptName);
@@ -2376,31 +2774,47 @@
         scriptSettings = {
             tree: item.tree,
             name: item.node.scriptName,
-            restartTree: item.node.scriptName === 'RESTART'
-                ? new InterfaceTree(() => restartNodes((() => {
-                    const parent = userStorage.treeGet(item.tree, item.path.slice(0, -1));
-                    return Array.isArray(parent) ? parent : parent.children;
-                })()), InterfaceScript.registry)
-                : null,
-            restartSelected: new Set(Array.isArray(saved.scripts) ? saved.scripts : []),
-            entries: Object.entries(script.parameter).filter(([name]) => item.node.scriptName !== 'RESTART' || name !== 'scripts').map(([name, initial]) => ({
+            inventoryChoices: null,
+            entries: Object.entries(script.parameter).filter(() => item.node.scriptName !== 'INVENTORY_BOXES').map(([name, initial]) => ({
                 name,
                 type: typeof initial,
                 value: saved[name] ?? initial,
                 initial,
                 label: item.node.scriptName === 'CLAN_DUNGEON' && name === 'avoidDeaths' ? 'SETTING_DUNGEON_AVOID_DEATHS'
-                    : item.node.scriptName === 'RESTART' && name === 'rebootCountdown' ? 'REBOOT_COUNTDOWN'
                     : item.node.scriptName === 'BOSS' && name === 'battles' ? 'SCRIPT_OPTION_OUTLANDBATTLES'
                     : item.node.scriptName === 'HERO_SKILLS' && name === 'reserveGold' ? 'SCRIPT_OPTION_SKILLSRESERVEGOLD'
                     : `SCRIPT_OPTION_${name.toUpperCase()}`,
-                min: ['RESTART', 'HERO_UPGRADE', 'HERO_SKILLS', 'ITEM_EXCHANGE', 'ENERGY_BOXES', 'TITAN_ARENA', 'ADVENTURE', 'ADVENTURE_SOLO'].includes(item.node.scriptName) || name === 'limit' ? 0 : 1
+                min: ['HERO_UPGRADE', 'HERO_SKILLS', 'ITEM_EXCHANGE', 'ENERGY_BOXES', 'TITAN_ARENA', 'ADVENTURE', 'ADVENTURE_SOLO'].includes(item.node.scriptName) || name === 'limit' ? 0 : 1
             }))
         };
         document.getElementById('scriptSettingsTitle').textContent = `${I18N(`NAV_${scriptSettings.name}`)} — ${I18N('SCRIPT_CONFIGURE')}`;
         document.getElementById('scriptSettingsFields').refresh();
-        document.getElementById('scriptSettings').classList.toggle('interface-restart-settings', !!scriptSettings.restartTree);
-        document.getElementById('restartSettingsTree').hidden = !scriptSettings.restartTree;
-        document.getElementById('restartSettingsTree').refresh();
+        const choicesPanel = document.getElementById('inventoryChoiceSettings');
+        choicesPanel.replaceChildren();
+        choicesPanel.hidden = scriptSettings.name !== 'INVENTORY_BOXES';
+        if (scriptSettings.name === 'INVENTORY_BOXES') {
+            for (const kind of ['hero', 'titan', 'pet']) {
+                const row = document.createElement('label');
+                row.className = 'inventory-priority';
+                const title = document.createElement('span');
+                title.textContent = I18N(`SCRIPT_INVENTORY_${kind.toUpperCase()}`);
+                const select = document.createElement('select');
+                select.name = `${kind}Mode`;
+                for (const [value, key] of [['equal', 'SCRIPT_INVENTORY_EQUAL'], ['strong', 'SCRIPT_INVENTORY_STRONG'], ['weak', 'SCRIPT_INVENTORY_WEAK']]) {
+                    const option = document.createElement('option');
+                    option.value = value; option.textContent = I18N(key); select.append(option);
+                }
+                const fallback = item.tree !== 'scriptTree' ? userStorage.scriptGet('INVENTORY_BOXES', `${kind}Mode`) : null;
+                select.value = saved[`${kind}Mode`] ?? fallback ?? 'equal';
+                const depth = document.createElement('input');
+                depth.type = 'number'; depth.min = '1'; depth.step = '1'; depth.name = `${kind}Depth`;
+                depth.value = saved[`${kind}Depth`] ?? (item.tree !== 'scriptTree' ? userStorage.scriptGet('INVENTORY_BOXES', `${kind}Depth`) : null) ?? 5;
+                depth.setAttribute('aria-label', I18N('SCRIPT_INVENTORY_DEPTH'));
+                const update = () => { depth.hidden = select.value === 'equal'; };
+                select.addEventListener('change', update); update();
+                row.append(title, select, depth); choicesPanel.append(row);
+            }
+        }
         document.getElementById('interfaceLog').hidden = false;
         for (const panel of document.querySelectorAll('#interfaceSidebar .interface-panel'))
             panel.hidden = panel.id !== 'scriptSettings';
@@ -2421,16 +2835,13 @@
             }
             values.push([entry.name, value]);
         }
-        if (scriptSettings.restartTree) {
-            const keys = new Set();
-            const collect = nodes => {
-                for (const node of nodes) {
-                    keys.add(restartNodeKey(node));
-                    if (node.children) collect(node.children);
-                }
-            };
-            collect(scriptSettings.restartTree.get());
-            values.push(['scripts', [...scriptSettings.restartSelected].filter(key => keys.has(key))]);
+        if (scriptSettings.name === 'INVENTORY_BOXES') {
+            for (const kind of ['hero', 'titan', 'pet']) {
+                const mode = event.currentTarget.elements.namedItem(`${kind}Mode`).value;
+                const depth = Number(event.currentTarget.elements.namedItem(`${kind}Depth`).value);
+                if (!['equal', 'strong', 'weak'].includes(mode) || !Number.isSafeInteger(depth) || depth < 1) return;
+                values.push([`${kind}Mode`, mode], [`${kind}Depth`, depth]);
+            }
         }
         for (const [name, value] of values)
             userStorage.treeSetParam(scriptSettings.tree, scriptSettings.name, name, value);
@@ -2685,6 +3096,9 @@
     #interfaceModal button[value="go"] { background: #28783c; }
     #interfaceModal button[value="cancel"] { background: #a33333; }
     #interfaceModal .interface-modal-body { overflow: auto; max-height: calc(80vh - 64px); padding: 12px; font-size: 16px; }
+    #interfaceModal .interface-modal-body:has(> [name="hero-xp"]:not([hidden])) { overflow: hidden; }
+    #interfaceModal [name="hero-xp"]:not([hidden]) { display: flex; flex-direction: column; max-height: calc(80vh - 88px); }
+    #interfaceModal [name="hero-xp"] .interface-palette-grid { min-height: 0; overflow-y: auto; }
     #interfaceModal .interface-modal-body > [hidden] { display: none; }
     #interfaceModal .interface-palette-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--interface-palette-size, 96px)); gap: 8px; padding: 10px; background: #172235; border: 1px solid #34455f; border-radius: 10px; }
     #interfaceModal .interface-xp-reserve { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
@@ -2715,20 +3129,30 @@
     .interface-panel .interface-confirm { background: #28783c; }
     .interface-panel .interface-cancel { background: #a33333; }
     .interface-panel .interface-panel-body { overflow-y: auto; min-height: 0; padding: 10px 12px; }
-    #scriptSettings.interface-restart-settings .interface-panel-body { display: flex; flex: 1; flex-direction: column; overflow: hidden; }
-    #scriptSettings.interface-restart-settings #scriptSettingsFields { flex: none; }
-    #scriptSettings.interface-restart-settings #restartSettingsTree { flex: 1; min-height: 0; overflow-y: auto; }
-    #restartSettingsTree, #restartSettingsTree ul { list-style: none; margin: 0; padding-left: 0; }
-    #restartSettingsTree ul { margin-left: 16px; padding-left: 8px; border-left: 1px solid #d9bd7b; }
-    #restartSettingsTree .restart-folder > label { font-weight: 600; }
-    #restartSettingsTree .restart-folder > label .restart-name::before { content: "\\1F4C1 "; }
+    .interface-panel .interface-panel-body.interface-fixed-settings { display: flex; flex: 1; flex-direction: column; overflow: hidden; }
+    .interface-fixed-settings > .interface-setting, .interface-fixed-settings > p { flex: none; }
+    .interface-fixed-settings > details { flex: none; }
+    .interface-fixed-settings > details > ul { max-height: 30vh; overflow-y: auto; }
+    .interface-fixed-settings > .interface-scroll-area { flex: 1; min-height: 0; overflow-y: auto; }
+    #restartPageTree, #restartPageTree ul { list-style: none; margin: 0; padding-left: 0; }
+    #restartPageTree ul { margin-left: 16px; padding-left: 8px; border-left: 1px solid #d9bd7b; }
+    #restartPageTree .restart-folder > label { font-weight: 600; }
+    #restartPageTree .restart-folder > label .restart-name::before { content: "\\1F4C1 "; }
     .interface-panel .interface-setting { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+    .inventory-priority { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .inventory-priority span { flex: 1; }
+    .inventory-priority input { width: 5em; }
+    .inventory-choice { margin: 5px 0; padding: 8px 10px; border: 1px solid #e8cb86; border-radius: 4px; background: #fff2c4; }
+    .inventory-choice summary { cursor: pointer; font-weight: 600; }
+    .inventory-choice ol { margin: 8px 0; padding-left: 24px; }
+    .inventory-choice input { width: 100%; max-width: 16em; }
     .interface-panel input, .interface-panel select, .interface-panel .interface-script-picker { font: inherit; }
     .interface-panel input[type="number"] { width: 80px; }
     #interfaceLog { position: fixed; z-index: 10001; top: 16px; left: 16px; right: calc(min(560px, 90vw) + 16px); bottom: 16px; overflow-y: auto; color: #f5f5f5; text-shadow: 0 1px 2px #000; overflow-wrap: anywhere; pointer-events: auto; }
     #interfaceLog > div { margin-bottom: 6px; padding: 8px 12px; background: #fffad6ed; color: #47230e; text-shadow: none; border-radius: 8px; font: 14px/1.5 "Noto Sans", sans-serif; }
     @media (max-width: 720px) { #interfaceLog { right: 16px; bottom: 55vh; } #interfaceSidebar.interface-section-open { top: 45vh; height: 55vh; width: 100vw; } }
     .interface-panel .interface-script-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .interface-panel ul.interface-script-list { min-height: 24px; padding-bottom: 24px; }
     .interface-panel .interface-script-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 8px; border: 1px solid #e2cd98; background: #fff4c4; border-radius: 4px; font-size: 16px; }
     .interface-panel .interface-script-picker { margin: 0 0 10px; font-size: 16px; }
     .interface-panel .interface-script-picker summary { cursor: pointer; padding: 6px; }
@@ -2779,7 +3203,10 @@
     .interface-panel [data-sequence-script] { position: relative; z-index: 1; pointer-events: auto; cursor: pointer; margin: 0 4px 0 0; }
     .interface-panel .interface-script-link { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
     .interface-panel .interface-script-link:hover { text-decoration: underline; }
-    .interface-panel .interface-script-list li[draggable] { cursor: grab; }
+    .interface-panel .interface-script-name[draggable] { cursor: grab; }
+    .interface-panel .interface-script-list li.interface-tree-drop-marker { box-sizing: border-box; display: block; height: 32px; min-height: 32px; padding: 0; border: 2px dashed #b5812a; background: #f7e3a9; pointer-events: none; }
+    .interface-panel .interface-tree-inside-marker { grid-column: 1 / -1; height: 32px; border: 2px dashed #b5812a; border-radius: 4px; background: #f7e3a9; pointer-events: none; }
+    .interface-panel input[type="checkbox"] { cursor: default; }
     .interface-panel .interface-script-list li.interface-dragging { opacity: .45; }
     .interface-panel .interface-script-status:empty { display: none; }
     @media (max-width: 520px) { .interface-panel .interface-script-list li { grid-template-columns: minmax(0, 1fr); } }
@@ -2788,11 +3215,11 @@
     .interface-panel .interface-script-status { opacity: .7; font-size: 14px; }
 </style>
 <template id="treeNode" parameter="item">
-    <li id="{{ item.tree + ':' + (item.node.scriptName || item.node.id) }}" class="interface-sequence-item" draggable="true" ondragstart="{{ onTreeDragStart }}" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}" switch="div">
+    <li id="{{ item.tree + ':' + (item.node.scriptName || item.node.id) }}" class="interface-sequence-item" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}" switch="div">
         <div case="item.node.children">
             <input type="checkbox" checked="{{ item.node.enabled !== false }}" onchange="{{ onFolderEnabledChange }}">
             <input type="number" min="0" name="{{ 'interval:' + item.node.id }}" value="{{ autopilotDraft.intervals[item.node.id] ?? 5 }}" title="{{ I18N('AUTOPILOT_INTERVAL') }}" oninput="{{ onAutopilotChange }}" hidden="{{ item.tree !== 'autoTree' || item.depth !== 0 }}">
-            <span class="interface-script-name">{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }}</span>
+            <span class="interface-script-name" draggable="true" ondragstart="{{ onTreeDragStart }}">{{ item.node.name || I18N('SCRIPT_SEQUENCE_NAME') }}</span>
             <div class="interface-script-actions interface-tree-tools">
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onFolderToggle }}">&#9998;</button>
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_FOLDER') }}" onclick="{{ onRemoveTreeItem }}">&#10005;</button>
@@ -2802,24 +3229,24 @@
                     <input type="text" value="{{ item.node.name }}" onchange="{{ onRenameFolder }}">
                     <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_ADD_FOLDER') }}" onclick="{{ onAddFolder }}">&#43;</button>
                 </div>
-                <ul class="interface-script-list interface-tree-children" hidden="{{ !treeOpen.has(item.tree + ':' + item.node.id) }}" forEach="child of item.node.children" template="treeNode({ node: child, tree: item.tree, depth: item.depth + 1 })"></ul>
+                <ul class="interface-script-list interface-tree-children" hidden="{{ !treeOpen.has(item.tree + ':' + item.node.id) }}" forEach="child of item.node.children" template="treeNode({ node: child, tree: item.tree, depth: item.depth + 1 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
         </div>
         <div case="item.node.scriptName">
             <input type="checkbox" checked="{{ item.tree === 'scriptTree' ? item.node.params?.enabled === true : item.node.enabled !== false }}" onchange="{{ onScriptEnabledChange }}">
             <input type="number" min="0" name="{{ 'interval:' + item.node.scriptName }}" value="{{ autopilotDraft.intervals[item.node.scriptName] ?? 5 }}" title="{{ I18N('AUTOPILOT_INTERVAL') }}" oninput="{{ onAutopilotChange }}" hidden="{{ item.tree !== 'autoTree' || item.depth !== 0 }}">
-            <span class="interface-script-name">{{ I18N('NAV_' + item.node.scriptName) }}<span class="interface-script-status">{{ incompleteScripts.has(item.node.scriptName) ? " (" + I18N("SCRIPT_INCOMPLETE") + ")" : "" }}</span></span>
+            <span class="interface-script-name" draggable="true" ondragstart="{{ onTreeDragStart }}">{{ I18N('NAV_' + item.node.scriptName) }}<span class="interface-script-status">{{ incompleteScripts.has(item.node.scriptName) ? " (" + I18N("SCRIPT_INCOMPLETE") + ")" : "" }}</span></span>
             <div class="interface-script-actions">
-                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onScriptConfigure }}" hidden="{{ Object.keys(InterfaceScript.getScript(item.node.scriptName).parameter).length === 0 }}">&#9881;</button>
+                <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_CONFIGURE') }}" onclick="{{ onScriptConfigure }}" hidden="{{ item.node.scriptName !== 'INVENTORY_BOXES' && Object.keys(InterfaceScript.getScript(item.node.scriptName).parameter).length === 0 }}">&#9881;</button>
                 <button type="button" class="interface-tree-icon interface-run" onclick="{{ onManualScriptRun }}" title="{{ I18N('SCRIPT_RUN_CONFIGURED') }}">&#9654;</button>
                 <button type="button" class="interface-tree-icon" title="{{ I18N('SCRIPT_REMOVE_REFERENCE') }}" onclick="{{ onRemoveTreeItem }}" hidden="{{ item.tree === 'scriptTree' }}">&#10005;</button>
             </div>
         </div>
     </li>
 </template>
-<template id="restartNode" parameter="node">
+<template id="restartPageNode" parameter="node">
     <li class="{{ node.children ? 'restart-folder' : 'restart-script' }}">
-        <label><input type="checkbox" value="{{ restartNodeKey(node) }}" checked="{{ scriptSettings.restartSelected.has(restartNodeKey(node)) }}" onchange="{{ onRestartSelectionChange }}"><span class="restart-name">{{ node.scriptName ? I18N('NAV_' + node.scriptName) : (node.name || I18N('SCRIPT_SEQUENCE_NAME')) }}</span></label>
-        <ul hidden="{{ !node.children || !scriptSettings.restartSelected.has(restartNodeKey(node)) }}" forEach="child of node.children || []" template="restartNode(child)"></ul>
+        <label><input type="checkbox" value="{{ restartNodeKey(node) }}" checked="{{ restartPageSelected.has(restartNodeKey(node)) }}" onchange="{{ onRestartPageChange }}"><span>{{ node.scriptName ? I18N('NAV_' + node.scriptName) : (node.name || I18N('SCRIPT_SEQUENCE_NAME')) }}</span></label>
+        <ul hidden="{{ !node.children || !restartPageSelected.has(restartNodeKey(node)) }}" forEach="child of node.children || []" template="restartPageNode(child)"></ul>
     </li>
 </template>
 <template id="pickerNode" parameter="item">
@@ -2844,8 +3271,6 @@
             </a>
             <select id="interfaceLanguage" class="interface-language" aria-label="{{ I18N('MENU_LANGUAGE') }}" value="{{ i18n.language }}" onchange="{{ onLanguageChange }}" forEach="languageOption of availableLanguages">
                 <option value="{{ languageOption.code }}">{{ languageOption.name }}</option>
-                <option disabled>---</option>
-                <option value="__reload">{{ I18N('NAV_RESTART') }}</option>
             </select>
             <button type="button" class="interface-menu-close" aria-label="{{ I18N('MENU_CLOSE') }}" onclick="{{ onInterfaceToggle }}">&times;</button>
         </div>
@@ -2858,6 +3283,7 @@
             <div class="interface-menu-row"><button id="startup" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_STARTUP') }}</button></div>
             <div class="interface-menu-row"><button id="scripts" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_SCRIPTS') }}</button></div>
             <div class="interface-menu-row"><button id="autopilot" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('MENU_AUTOPILOT') }}</button></div>
+            <div class="interface-menu-row"><button id="restart" type="button" class="interface-menu-action menu__help-support-button" onclick="{{ onMenuClick }}">{{ I18N('NAV_RESTART') }}</button></div>
         </nav>
         <section id="settingsSection" class="interface-panel" hidden>
             <form onsubmit="{{ onSettingsSave }}">
@@ -2871,6 +3297,25 @@
                     <label class="interface-setting"><input type="checkbox" name="valkyriesBlessing" checked="{{ userStorage.settingsGet('valkyriesBlessing') === true }}">{{ I18N('VALKYRIES_BLESSING') }}</label>
                     <label class="interface-setting"><input type="number" name="messageTTL" min="0" value="{{ userStorage.settingsGet('messageTTL') ?? 0 }}">{{ I18N('MESSAGE_TTL') }}</label>
                     <label class="interface-setting"><input type="number" name="messageLimit" min="1" value="{{ userStorage.settingsGet('messageLimit') ?? 20 }}">{{ I18N('MESSAGE_LIMIT') }}</label>
+                    <label class="interface-setting"><input type="checkbox" name="executionLogAutoExport" checked="{{ userStorage.settingsGet('executionLogAutoExport') === true }}">{{ I18N('EXECUTION_LOG_AUTO_EXPORT') }}</label>
+                    <label class="interface-setting"><input type="checkbox" name="requestCaptureEnabled" checked="{{ userStorage.settingsGet('requestCaptureEnabled') === true }}">{{ I18N('REQUEST_CAPTURE_ENABLED') }}</label>
+                    <label class="interface-setting"><input type="text" name="requestCaptureMethods" value="{{ userStorage.settingsGet('requestCaptureMethods') ?? '' }}">{{ I18N('REQUEST_CAPTURE_METHODS') }}</label>
+                    <div class="interface-menu-row"><button type="button" onclick="{{ onRequestCaptureSave }}">{{ I18N('REQUEST_CAPTURE_SAVE') }}</button><button type="button" onclick="{{ onRequestCaptureClear }}">{{ I18N('REQUEST_CAPTURE_CLEAR') }}</button></div>
+                </div>
+            </form>
+        </section>
+        <section id="restartSection" class="interface-panel" hidden>
+            <form onsubmit="{{ event => event.preventDefault() }}">
+                <div class="interface-panel-header">
+                    <h2 class="menu__help-title">{{ I18N('NAV_RESTART') }}</h2>
+                    <button type="button" class="interface-tree-icon interface-confirm interface-header-run" onclick="{{ onRestartRun }}" title="{{ I18N('NAV_RESTART') }}">&#9654;</button>
+                    <button type="button" class="interface-tree-icon interface-cancel" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
+                </div>
+                <div class="interface-panel-body interface-fixed-settings">
+                    <label class="interface-setting"><input type="number" name="rebootCountdown" min="0" step="1" value="{{ userStorage.settingsGet('rebootCountdown') }}" onchange="{{ onRestartSettingChange }}">{{ I18N('REBOOT_COUNTDOWN') }}</label>
+                    <label class="interface-setting"><input type="number" name="sessionReloadHours" min="1" max="5" step="1" value="{{ userStorage.settingsGet('sessionReloadHours') }}" onchange="{{ onRestartSettingChange }}">{{ I18N('SCRIPT_OPTION_SESSIONRELOADHOURS') }}</label>
+                    <label class="interface-setting"><input type="checkbox" name="restartOnGameModal" checked="{{ userStorage.settingsGet('restartOnGameModal') === true }}" onchange="{{ onRestartSettingChange }}">{{ I18N('RESTART_ON_GAME_MODAL') }}</label>
+                    <div class="interface-scroll-area"><ul id="restartPageTree" class="interface-script-picker" forEach="node of userStorage.restartTree" template="restartPageNode(node)"></ul></div>
                 </div>
             </form>
         </section>
@@ -2882,9 +3327,11 @@
                     <button type="button" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}" onclick="{{ onPanelClose }}">&#10003;</button>
                     <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
                 </div>
-                <div class="interface-panel-body">
+                <div class="interface-panel-body interface-fixed-settings">
                     <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-startTree" forEach="node of availableScripts('startTree')" template="pickerNode({ node, tree: 'startTree' })"></ul></details>
+                    <div class="interface-scroll-area">
                     <ul id="tree-startTree" class="interface-script-list" forEach="node of userStorage.startTree" template="treeNode({ node, tree: 'startTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
+                    </div>
                 </div>
             </form>
         </section>
@@ -2909,12 +3356,14 @@
                     <button type="button" class="interface-tree-icon interface-confirm" aria-label="{{ I18N('SCRIPT_SAVE') }}" title="{{ I18N('SCRIPT_SAVE') }}" onclick="{{ onAutopilotSave }}">&#10003;</button>
                     <button type="button" class="interface-tree-icon interface-cancel" aria-label="{{ I18N('MENU_CLOSE') }}" title="{{ I18N('MENU_CLOSE') }}" onclick="{{ onPanelClose }}">&#10005;</button>
                 </div>
-                <div class="interface-panel-body">
+                <div class="interface-panel-body interface-fixed-settings">
                     <p>{{ I18N('AUTOPILOT_DESCRIPTION') }}</p>
                     <label class="interface-setting"><input type="checkbox" name="autopilotEnabled" onchange="{{ onAutopilotChange }}">{{ I18N('AUTOPILOT_ENABLED') }}</label>
                     <label class="interface-setting">{{ I18N('AUTOPILOT_IDLE_MINUTES') }}<input type="number" name="autopilotIdle" min="5" value="5" oninput="{{ onAutopilotChange }}"></label>
                     <details class="interface-script-picker"><summary>{{ I18N('SCRIPT_ADD_REFERENCE') }}</summary><ul id="picker-autoTree" forEach="node of availableScripts('autoTree')" template="pickerNode({ node, tree: 'autoTree' })"></ul></details>
+                    <div class="interface-scroll-area">
                     <ul id="tree-autoTree" class="interface-script-list" forEach="node of userStorage.autoTree" template="treeNode({ node, tree: 'autoTree', depth: 0 })" ondragover="{{ onTreeDragOver }}" ondrop="{{ onTreeDrop }}"></ul>
+                    </div>
                 </div>
             </form>
         </section>
@@ -2933,7 +3382,7 @@
                 <span>{{ I18N(entry.label) }}</span>
             </label>
         </div>
-        <ul id="restartSettingsTree" class="interface-script-picker" hidden="{{ !scriptSettings.restartTree }}" forEach="node of scriptSettings.restartTree?.get() || []" template="restartNode(node)"></ul>
+        <div id="inventoryChoiceSettings" hidden></div>
         </div>
     </form>
         </section>
@@ -2972,16 +3421,21 @@
             </li></ul>
         </nav>`, (code, callback) => eval(code));
     sidebar.afterTemplate(menuTemplate, (code, callback) => eval(code));
+    document.addEventListener('dragend', () => { clearTreeDropPreview(); treeDrag = null; });
+    document.getElementById('interfaceSidebar').addEventListener('dragleave', event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) clearTreeDropPreview();
+    });
+    document.addEventListener('dragover', event => {
+        if (treeDrag && !document.getElementById('interfaceSidebar').contains(event.target)) clearTreeDropPreview();
+    }, true);
     currentLog = new MessageLog(document.getElementById('interfaceMessage'), 0, { overwrite: false });
     currentLog.setLimit(userStorage.settingsGet('messageLimit') ?? 20);
     document.getElementById('interfaceMessage').addEventListener('click', () => currentLog.clear());
     messageLog = new MessageLog(document.getElementById('interfaceLog'), userStorage.settingsGet('messageTTL') ?? 0);
-    executionLog = new CompactExecutionLog(userStorage);
-    executionLog.onChange = updateLogButtons;
     updateLogButtons();
     for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'])
-        document.addEventListener(type, onPlayerActivity, { passive: true });
-    void runStartupTree();
+        document.addEventListener(type, event => Events.send('playerActivity', event), { passive: true });
+    executionTasks.start('startup');
     document.querySelector('.sidebar__overlay')?.addEventListener('click', () => {
         if (document.getElementById('interfaceSidebar').classList.contains('sidebar_open')) onInterfaceToggle();
     });

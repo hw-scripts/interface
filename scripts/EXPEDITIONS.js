@@ -19,7 +19,7 @@ async parameters => {
         if (!settings.send || token.stopped) return;
         // Refresh after collecting so heroes and newly available expeditions are current.
         expeditions = await gameApi.call('expeditionGet');
-        const heroes = await gameApi.call('heroGetAll');
+        const heroes = await getUnitData('hero');
         const used = new Set(Object.values(expeditions).filter(e => e.status != 1).flatMap(e => e.heroes || []));
         let available = Object.values(heroes).filter(hero => hero.power > 0 && !used.has(hero.id))
             .map(hero => ({ id: hero.id, power: hero.power * (hero.id == 63 && hero.color >= 16 ? 3 : 1) }))

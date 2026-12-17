@@ -13,7 +13,7 @@ async parameters => {
         let skulls = inventory?.coin?.[7] || 0;
         let heroes, teams, favors;
         if (settings.battles) {
-            heroes = Object.values(await gameApi.call('heroGetAll')).sort((a, b) => b.power - a.power);
+            heroes = Object.values(await getUnitData('hero')).sort((a, b) => b.power - a.power);
             teams = await gameApi.call('teamGetAll');
             favors = await gameApi.call('teamGetFavor');
         }

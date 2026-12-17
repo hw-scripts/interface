@@ -11,7 +11,7 @@ async parameters => {
         let needExperience = false;
         if (potion && !potion.bought && !potion.purchaseDisabled && potion.cost?.gold &&
             Object.keys(potion.cost).length === 1 && [9, 10, 11, 12].some(id => potion.reward?.consumable?.[id])) {
-            const heroes = await gameApi.call('heroGetAll');
+            const heroes = await getUnitData('hero');
             if (token.stopped) return;
             const level = Number(user?.level);
             needExperience = Number.isFinite(level) && level > 0 && Object.values(heroes ?? {}).some(hero =>
