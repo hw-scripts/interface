@@ -1,0 +1,20 @@
+{
+  "collectCommunity": true,
+  "collectNewYear": true,
+  "collectDailyBonus": true,
+  "collectSubscription": true,
+  "collectZeppelin": true,
+  "sendGuildGifts": true,
+  "collectGrandCoins": true,
+  "collectAtriumRefill": true,
+  "collectAtriumRewards": true,
+  "collectOfferGifts": true,
+  "collectDailyOffers": true,
+  "collectShowcases": true,
+  "collectStages": true,
+  "collectMail": true,
+  "collectQuests": true,
+  "collectGuildPrestige": true,
+  "collectBattlePass": true,
+  "collectPowerTournament": true
+}

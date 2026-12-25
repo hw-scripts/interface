@@ -1,1 +1,7 @@
-{}
+{
+  "autoTeam": true,
+  "strongFirst": false,
+  "breakthrough": false,
+  "estimateDamage": true,
+  "testBattles": 10
+}

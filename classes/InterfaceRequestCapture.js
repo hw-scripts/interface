@@ -1,6 +1,22 @@
 class InterfaceRequestCapture {
     constructor(storage) { this.storage = storage; }
 
+    trim() {
+        const entries = this.storage.openRequestCapture();
+        while (entries.length && JSON.stringify(entries).length * 2 > 1024 * 1024) entries.shift();
+    }
+
+    async archive(save) {
+        const entries = this.storage.openRequestCapture();
+        if (!entries.length) return true;
+        const count = entries.length;
+        const content = JSON.stringify(entries);
+        if (!await save(content)) return false;
+        if (JSON.stringify(entries.slice(0, count)) !== content) return false;
+        entries.splice(0, count);
+        return this.storage.flush();
+    }
+
     get enabled() { return this.storage.settingsGet('requestCaptureEnabled') === true; }
 
     beginScript(script) {
@@ -21,6 +37,7 @@ class InterfaceRequestCapture {
         try {
             for (const entry of scope.pending)
                 this.storage.openRequestCapture().push({ ...entry, script: scope.script, processingError: scope.error });
+            this.trim();
         } catch (error) { console.error('Request capture failed:', error); }
     }
 
@@ -49,12 +66,17 @@ class InterfaceRequestCapture {
                     response: result?.result ?? result?.error ?? response?.error ?? (results.length ? null : response ?? null) };
                 if (source === 'script' && Number(status) === 200 && call.name === 'clan_prestigeFarmAllRewards' &&
                     entry.response?.name === 'NotAvailable' && entry.response?.description === 'Level reward not available') continue;
+                if (source === 'script' && Number(status) === 200 && call.name === 'titanArenaFarmDailyReward' &&
+                    entry.response?.name === 'NotAvailable' &&
+                    (entry.response?.description === 'titan arena daily reward' ||
+                     /^up-to-date titanArenaProgress for user #\d+$/.test(entry.response?.description ?? ''))) continue;
                 const copy = JSON.parse(JSON.stringify(entry));
                 if (source === 'script' && successful) {
                     if (this.scriptScope) this.scriptScope.pending.push(copy);
                     continue;
                 }
                 this.storage.openRequestCapture().push(copy);
+                this.trim();
             }
         } catch (error) { console.error('Request capture failed:', error); }
     }

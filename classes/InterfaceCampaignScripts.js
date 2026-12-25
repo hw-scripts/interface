@@ -30,7 +30,7 @@ class InterfaceCampaignScripts {
                 const definition = this.engine.game.lib?.mission?.[id];
                 if (!definition) throw new Error(`Mission data unavailable: ${id}`);
                 if (Number(definition.isHeroic) === 1) {
-                    const state = missionState?.[id];
+                    const state = Object.values(missionState ?? {}).find(mission => Number(mission?.id) === id);
                     if (!state) throw new Error(`Mission state unavailable: ${id}`);
                     const times = Math.min(count, Math.max(0, 3 - (Number(state.triesSpent) || 0)));
                     if (times > 0) {
@@ -59,7 +59,12 @@ class InterfaceCampaignScripts {
                 if (token.stopped) return;
                 if (!calculated?.result || !Array.isArray(calculated.progress)) throw new Error('SCRIPT_BATTLE_UNAVAILABLE');
                 const until = started + Math.max(0, Number(calculated.waitSeconds) || 0) * 1000;
-                while (!token.stopped && performance.now() < until) await new Promise(resolve => setTimeout(resolve, Math.min(250, until - performance.now())));
+                let shown;
+                while (!token.stopped && performance.now() < until) {
+                    const seconds = Math.ceil((until - performance.now()) / 1000);
+                    if (seconds !== shown) { report('SCRIPT_BATTLE_WAIT', `${id}: ${seconds}`); shown = seconds; }
+                    await new Promise(resolve => setTimeout(resolve, Math.min(250, until - performance.now())));
+                }
                 if (token.stopped) return;
                 await this.api.call('missionEnd', { id, result: calculated.result, progress: calculated.progress });
                 changed();

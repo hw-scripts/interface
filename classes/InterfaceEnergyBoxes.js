@@ -2,7 +2,7 @@ class InterfaceEnergyBoxes {
     constructor(api) { this.api = api; }
 
     async run(settings, report, token, changed) {
-        const limit = Number(settings.maxBoxes);
+        const limit = Number(settings.maxBoxes ?? 0);
         if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('SCRIPT_RESOURCE_INVALID_LIMIT');
         const inventory = await this.api.call('inventoryGet');
         if (token.stopped) return;

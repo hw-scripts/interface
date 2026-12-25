@@ -7,7 +7,7 @@ class InterfaceAdventureScripts {
         const text = String(settings.path ?? '').trim();
         if (!/^\d+(?:\s*[, -]\s*\d+)+$/.test(text)) throw new Error('SCRIPT_ADVENTURE_INVALID_PATH');
         let path = text.split(/[, -]+/).map(Number);
-        const tests = Number(settings.testBattles), retries = Number(settings.retryBattles);
+        const tests = Number(settings.testBattles ?? 0), retries = Number(settings.retryBattles ?? 0);
         if (![tests, retries].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 100)) throw new Error('SCRIPT_UPGRADE_INVALID_LIMIT');
         const info = await this.api.call(`${prefix}_getInfo`);
         if (token.stopped) return;
@@ -68,14 +68,21 @@ class InterfaceAdventureScripts {
                     }
                 }
                 const until = started + Math.max(0, Number(result.waitSeconds) || 0) * 1000;
-                while (!token.stopped && performance.now() < until) await new Promise(resolve => setTimeout(resolve, Math.min(250, until - performance.now())));
+                let shown;
+                while (!token.stopped && performance.now() < until) {
+                    const seconds = Math.ceil((until - performance.now()) / 1000);
+                    if (seconds !== shown) { report('SCRIPT_BATTLE_WAIT', `${id}: ${seconds}`); shown = seconds; }
+                    await new Promise(resolve => setTimeout(resolve, Math.min(250, until - performance.now())));
+                }
                 if (token.stopped) return;
                 try {
                     const ended = await this.api.call(`${prefix}_endBattle`, { result: result.result, progress: result.progress });
                     if (result.result.win && ended?.error) throw new Error('SCRIPT_API_ERROR');
                     if (!result.result.win && !(ended?.error && ended.reason === 'invalidBattle')) throw new Error('SCRIPT_ADVENTURE_CANCEL_UNCONFIRMED');
                 } catch (error) {
-                    if (result.result.win || !/invalidBattle/i.test(String(error?.message))) throw error;
+                    const response = error?.rpcResponse?.results?.find(item => item.ident === 'body')?.result?.response;
+                    if (result.result.win || !(error?.rpcMethod === `${prefix}_endBattle` && response?.reason === 'invalidBattle' ||
+                        /invalidBattle/i.test(String(error?.message)))) throw error;
                 }
                 if (result.result.win) { changed(); won = true; break; }
                 if (attempt === 0) {

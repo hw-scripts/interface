@@ -14,12 +14,6 @@ async parameters => {
             && definition.favorHeroes.some(id => Number(id) === Number(heroId)));
     }
     async function outland(settings, report, token) {
-        const interrupted = userStorage.get('outland:pendingBattle');
-        if (interrupted !== null) {
-            const error = new Error('SCRIPT_BOSS_INTERRUPTED');
-            error.rpcRequest = interrupted;
-            throw error;
-        }
         let { bosses } = await gameApi.call('bossGetAll');
         if (settings.battles && Object.values(bosses).some(boss => !boss.mayRaid)) {
             this.battleCalculator.assertAvailable('get_boss');
@@ -30,6 +24,7 @@ async parameters => {
             for (const boss of Object.values(bosses)) {
                 if (token.stopped) return;
                 if (boss.mayRaid) continue;
+                if (memoryStorage.memoryStorage.outland?.blockedBosses?.[boss.id]) continue;
                 const key = `boss_${boss.id}`;
                 const team = teams?.[key];
                 let heroes;
@@ -64,7 +59,7 @@ async parameters => {
                 report('SCRIPT_BOSS_TEAM', `${boss.id}: ${heroes.join(', ')}`);
                 report('SCRIPT_BOSS_ATTACK', boss.id);
                 const started = performance.now();
-                userStorage.set('outland:pendingBattle', JSON.stringify({ bossId: boss.id, startedAt: Date.now(), args }));
+                memoryStorage.set('outland', 'blockedBosses', boss.id, true);
                 const battle = await gameApi.call('bossAttack', args);
                 if (token.stopped) return;
                 const calculated = await this.battleCalculator.calculate(battle, 'get_boss');
@@ -85,7 +80,7 @@ async parameters => {
                     token.stopped ? boss.id : `${boss.id}: 0`, { id: timerId, pending: false });
                 if (token.stopped) return;
                 await gameApi.call('bossEndBattle', { result: calculated.result, progress: calculated.progress });
-                userStorage.remove('outland:pendingBattle');
+                memoryStorage.remove('outland', 'blockedBosses', boss.id);
                 report(calculated.result.win ? 'SCRIPT_BOSS_WON' : 'SCRIPT_BOSS_LOST', boss.id);
             }
             if (token.stopped) return;
@@ -93,15 +88,18 @@ async parameters => {
         }
         for (const boss of Object.values(bosses)) {
             if (token.stopped) return;
+            if (memoryStorage.memoryStorage.outland?.blockedBosses?.[boss.id]) continue;
             let raided = false;
-            if (settings.raid && boss.mayRaid) {
+            if (settings.openChests && boss.mayRaid) {
                 await gameApi.call('bossRaid', { bossId: boss.id });
+                changed();
                 raided = true;
                 report('SCRIPT_BOSS_RAIDED', boss.id);
             }
             if (token.stopped) return;
             if (settings.openChests && (raided || boss.chestId == 1)) {
                 await gameApi.call('bossOpenChest', { bossId: boss.id, amount: 1, starmoney: 0 });
+                changed();
                 report('SCRIPT_BOSS_CHEST', boss.id);
             }
         }

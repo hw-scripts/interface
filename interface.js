@@ -320,6 +320,8 @@
         }
 
         async getUnitIconUrl(kind, id) {
+            if (kind === 'pet') return this.getUrl(`pet_icons_big/pet_${id}.png`);
+            if (kind === 'titan') return this.getUrl(`titan_icons_big/titan_big_${id}.png`);
             const library = this.#game.lib;
             const reference = library?.[kind]?.[id]?.iconAssetTexture;
             if (!reference) return '';
@@ -477,7 +479,52 @@
                 this.addEventListener('loadend', captureResponse, { once: true });
                 if (scriptRequest) return ajax.original.send.apply(this, arguments);
                 ajax.gameApi?.observe(this.requestObject);
-                if (Array.isArray(request?.calls)) invalidateUnitCollections();
+                const batch = Array.isArray(request?.calls) && /\/(?:api|rpc)\/?(?:[?#]|$)/.test(String(this.requestObject.url))
+                    ? memoryStorage.begin(request.calls) : null;
+                if (Array.isArray(request?.calls)) {
+                    const originalReady = this.onreadystatechange;
+                    this.onreadystatechange = function () {
+                        if (this.readyState === 4 && this.status === 200 &&
+                            (ajax.hideDonationOffers || ajax.hideDonationOffers === undefined && request.calls.some(call => call.name === 'userGetInfo'))) {
+                            try {
+                                const isText = this.responseType === '' || this.responseType === 'text';
+                                const response = isText ? JSON.parse(this.responseText) : this.response;
+                                const calls = new Map(request.calls.map(call => [call.ident, call.name]));
+                                if (ajax.hideDonationOffers === undefined && manifest.name) {
+                                    const user = response?.results?.find(item => calls.get(item?.ident) === 'userGetInfo')?.result?.response;
+                                    if (user?.id != null)
+                                        ajax.hideDonationOffers = UserStorage.readSettings(user.id).hideDonationOffers === true;
+                                }
+                                if (!ajax.hideDonationOffers) return originalReady?.apply(this, arguments);
+                                let changed = false;
+                                const keep = offer => !['addBilling', 'bundleCarousel'].includes(offer?.type) ||
+                                    ['idleResource', 'stagesOffer'].includes(offer?.offerType);
+                                for (const item of response?.results ?? []) {
+                                    const result = item?.result, method = calls.get(item?.ident);
+                                    if (!result) continue;
+                                    if (method === 'billingGetAll' && Array.isArray(result.response?.billings) && Array.isArray(result.response?.bundle)) {
+                                        result.response.billings = result.response.billings.filter(entry => entry.type === 'repeatableOffer');
+                                        result.response.bundle = [];
+                                        changed = true;
+                                    }
+                                    if (['offerGetAll', 'specialOffer_getAll'].includes(method) && Array.isArray(result.response)) {
+                                        result.response = result.response.filter(keep);
+                                        changed = true;
+                                    }
+                                    if (result.bundleUpdate) { delete result.bundleUpdate; changed = true; }
+                                    if (Array.isArray(result.specialOffers)) { result.specialOffers = result.specialOffers.filter(keep); changed = true; }
+                                }
+                                if (changed) {
+                                    this.requestObject.rawResponse = isText ? this.responseText : this.response;
+                                    const value = isText ? JSON.stringify(response) : response;
+                                    Object.defineProperty(this, 'response', { configurable: true, value });
+                                    if (isText) Object.defineProperty(this, 'responseText', { configurable: true, value });
+                                }
+                            } catch (error) { console.error('Unable to filter donation offers:', error); }
+                        }
+                        return originalReady?.apply(this, arguments);
+                    };
+                }
                 if (Array.isArray(request?.calls) && request.calls.some(call => call.name === 'consumableUseHeroXp') &&
                     request.calls.every(call => call.ident != null && (
                         call.name === 'consumableUseHeroXp' && call.args?.heroId != null ||
@@ -517,7 +564,7 @@
                     };
                 }
                 this.addEventListener('loadend', () => {
-                    if (Array.isArray(request?.calls)) invalidateUnitCollections();
+                    if (batch) memoryStorage.finish(batch, this.requestObject.rawResponse ?? this.response, this.status);
                     this.requestObject.response.status = this.status;
                     this.getAllResponseHeaders()
                         .trim()
@@ -555,13 +602,25 @@
             window.fetch = async function (input, init) {
                 const request = new Request(input, init);
                 const captureRequest = ajax.capture?.enabled && /\/(?:api|rpc)\/?(?:[?#]|$)/.test(request.url) ? request.clone() : null;
+                let batch;
+                if (request.method === 'POST' && /\/(?:api|rpc)\/?(?:[?#]|$)/.test(request.url)) {
+                    try {
+                        const body = await request.clone().json();
+                        if (Array.isArray(body?.calls)) batch = memoryStorage.begin(body.calls);
+                    } catch { /* Non-JSON body */ }
+                }
                 let response;
                 try { response = await ajax.original.fetch.call(this, request); }
                 catch (error) {
+                    if (batch) memoryStorage.finish(batch, null, 0);
                     if (captureRequest) void captureRequest.text()
                         .then(body => ajax.capture?.record('game', body, { error: { message: String(error?.message ?? error) } }, 0))
                         .catch(captureError => console.error('Request capture failed:', captureError));
                     throw error;
+                }
+                if (batch) {
+                    const body = await response.clone().json().catch(() => null);
+                    memoryStorage.finish(batch, body, response.status);
                 }
                 if (captureRequest) {
                     const captureResponse = response.clone();
@@ -669,9 +728,31 @@
                 .map(shift => ((value >>> shift) & 255).toString(16).padStart(2, '0')).join('')).join('');
         }
 
-        call(name, args = {}, context = {}) {
-            if (!['heroGetAll', 'titanGetAll', 'pet_getAll'].includes(name)) invalidateUnitCollections();
-            const execute = () => this.send(name, args, context);
+        call(name, args = {}, context = {}, { allowEstimate = false } = {}) {
+            const execute = async () => {
+                if (memoryStorage.rewardChecked(name)) return;
+                const read = memoryStorage.isRead(name);
+                const shared = read && !Object.keys(args ?? {}).length && !Object.keys(context ?? {}).length;
+                if (shared) {
+                    const value = memoryStorage.read(name, allowEstimate);
+                    if (value !== undefined) return value;
+                }
+                const batch = memoryStorage.begin([{ name, args }]);
+                let result;
+                try {
+                    result = await this.send(name, args, context);
+                } catch (error) {
+                    memoryStorage.end(batch);
+                    if (error.httpStatus === 200) memoryStorage.restoreRejectedReward(batch, error);
+                    throw error;
+                }
+                memoryStorage.end(batch);
+                memoryStorage.observeRewards(name, result);
+                if (shared && memoryStorage.current(batch, name))
+                    memoryStorage.callFunction(name, result);
+                if (!read) memoryStorage.applyChanges(batch, () => result);
+                return result.response;
+            };
             const result = this.pending.then(execute);
             this.pending = result.catch(() => {});
             return result;
@@ -708,8 +789,7 @@
                         if (error?.name) failure.rpcErrorName = error.name;
                         fail(failure, response);
                     } else {
-                        if (!['heroGetAll', 'titanGetAll', 'pet_getAll'].includes(name)) invalidateUnitCollections();
-                        resolve(result.result.response);
+                        resolve(result.result);
                     }
                 };
                 for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
@@ -1051,6 +1131,422 @@
         constructor() {
             this.memoryStorage = {};
             this.lambdaFunctions = {};
+            this.revisions = new Map();
+            this.pendingChanges = new Map();
+            this.estimated = new Set();
+            this.effects = new Map();
+            const affects = (methods, ...sections) => {
+                for (const method of methods) this.effects.set(method, sections);
+            };
+            // These queries are not stored, but do not change shared state.
+            affects(['clanGetInfo', 'clanGetAvailableDailyGifts', 'clanRaid_getInfo', 'bossGetAll', 'dailyBonusGetInfo',
+                'dungeonGetInfo', 'towerGetInfo', 'expeditionGet', 'gacha_getInfo', 'hallOfFameGet',
+                'offerGetAll', 'saleShowcase_rewardInfo', 'powerTournament_getState', 'titanArenaGetStatus',
+                'epicBrawl_getWinStreak', 'adventure_raidGetInfo', 'subscriptionGetInfo', 'zeppelinGiftGet',
+                'newYearGiftGet', 'getTime', 'userMergeGetStatus']);
+            // Startup queries observed alongside the full snapshots. No name-pattern matching.
+            affects(['friendsGetInfo', 'billingGetAll', 'titanSpirit_getAll', 'pet_getPotionDailyBuyCount',
+                'petResonance_getState', 'team_getBanners', 'clan_prestigeGetInfo', 'questGetEvents',
+                'arenaGetAll', 'socialQuestGetInfo', 'telegramQuestGetInfo', 'userGetAvailableAvatars',
+                'userGetAvailableAvatarFrames', 'userGetAvailableStickers', 'settingsGetAll', 'tutorialGetInfo',
+                'splitGetAll', 'billingGetLast', 'artifactGetChestLevel', 'titanArtifactGetChest',
+                'titanGetSummoningCircle', 'newYear_getInfo', 'clanWarGetBriefInfo', 'crossClanWar_getBriefInfo',
+                'crossClanWar_getSettings', 'clanWarGetWarlordInfo', 'campaignStoryGetList', 'chatsGetAll',
+                'chatGetTalks', 'chatGetInfo', 'clanGetActivityRewardTable', 'clanGetPrevData', 'freebieHaveGroup',
+                'pirateTreasureIsAvailable', 'adventure_getPassed', 'adventure_getActiveData',
+                'adventure_find', 'adventureSolo_getActiveData', 'pet_getChest', 'playable_getAvailable',
+                'seasonAdventure_getInfo', 'clanDomination_getInfo', 'clanRaid_ratingInfo', 'coopBundle_getInfo',
+                'buffs_getInfo', 'brawl_getInfo', 'brawl_questGetInfo', 'epicBrawl_getBriefInfo', 'stronghold_getInfo',
+                'mechanicsBan_getInfo', 'heroRating_getInfo', 'offerwall_getActive', 'banner_getAll', 'talisman_getState',
+                'idle_getAll', 'workshop_getInfo', 'rewardedVideo_getInfo', 'eventPicker_getInfo', 'seasonHub_getInfo',
+                'wheelOfFortune_getInfo', 'clanFestival_getInfo', 'ascensionSeason_getInfo',
+                'ascensionSeason_getSkillAccess', 'mechanicAvailability', 'clanInvites_getUserInbox',
+                'clanRaidSubscription_getInfo', 'invasion_getInfo']);
+            affects(['heroUpgradeSkill'], 'heroGetAll', 'userGetInfo');
+            affects(['heroInsertItem', 'consumableUseHeroXp'], 'heroGetAll', 'inventoryGet');
+            affects(['heroPromote', 'heroEvolve', 'heroEnchantRune', 'heroAscension_unlock',
+                'heroTitanGiftLevelUp', 'heroSkinUpgrade', 'heroArtifactLevelUp', 'heroArtifactEvolve'],
+                'heroGetAll', 'inventoryGet', 'userGetInfo');
+            affects(['roleAscension_evolve'], 'roleAscension_getAll', 'heroGetAll', 'inventoryGet', 'userGetInfo');
+            affects(['consumableUseTitanXp'], 'titanGetAll', 'inventoryGet');
+            affects(['titanEvolve', 'titanSkinUpgrade', 'titanArtifactLevelUp', 'titanArtifactEvolve',
+                'titanUseSummonCircle'], 'titanGetAll', 'inventoryGet', 'userGetInfo');
+            affects(['consumableUsePetXp'], 'pet_getAll', 'inventoryGet');
+            affects(['pet_evolve', 'pet_insertItem', 'pet_levelUpItem', 'pet_promote', 'pet_chestOpen'],
+                'pet_getAll', 'inventoryGet', 'userGetInfo', 'heroGetAll');
+            affects(['inventoryCraftRecipe', 'inventoryCraftFragments', 'artifactChestOpen',
+                'ascensionChest_open', 'titanArtifactChestOpen', 'consumableUseStamina'],
+                'inventoryGet', 'userGetInfo');
+            affects(['inventoryExchangeStones', 'inventoryExchangeTitanStones', 'artifactFragmentBuy',
+                'clanItemsForActivity'], 'inventoryGet');
+            affects(['missionRaid', 'missionStart', 'missionEnd'], 'missionGetAll', 'inventoryGet', 'userGetInfo',
+                'battlePass_getInfo', 'battlePass_getSpecial');
+            affects(['shopBuy'], 'shopGetAll', 'inventoryGet', 'userGetInfo', 'battlePass_getInfo', 'battlePass_getSpecial');
+            affects(['expeditionFarm'], 'inventoryGet', 'userGetInfo', 'battlePass_getInfo', 'battlePass_getSpecial');
+            affects(['grandFarmCoins', 'gacha_refill', 'titanArenaFarmDailyReward'], 'inventoryGet');
+            affects(['hallOfFameFarmTrophyReward'], 'hallOfFameGetTrophies', 'inventoryGet', 'userGetInfo');
+            affects(['clan_prestigeFarmAllRewards'], 'inventoryGet', 'userGetInfo', 'battlePass_getInfo', 'battlePass_getSpecial');
+            affects(['mailFarm'], 'mailGetAll', 'inventoryGet', 'userGetInfo', 'heroGetAll', 'titanGetAll', 'pet_getAll',
+                'battlePass_getInfo', 'battlePass_getSpecial');
+            // A successful action can advance quests even without a direct quest reward.
+            for (const sections of new Set(this.effects.values())) {
+                if (sections.length) sections.push('questGetAll');
+            }
+        }
+
+        isRead(name) {
+            return Object.hasOwn(this.lambdaFunctions, name);
+        }
+
+        invalidate(names = Object.keys(this.lambdaFunctions)) {
+            for (const name of names) {
+                this.revisions.set(name, (this.revisions.get(name) ?? 0) + 1);
+                this.remove('game', name);
+                this.estimated.delete(name);
+                invalidateUnitCollections(name);
+            }
+        }
+
+        resetRewards() {
+            this.invalidate(['titanArenaFarmDailyReward', 'clan_prestigeFarmAllRewards']);
+        }
+
+        rewardChecked(name) {
+            if (!['titanArenaFarmDailyReward', 'clan_prestigeFarmAllRewards'].includes(name)) return false;
+            this.checkDay();
+            return this.memoryStorage.game?.[name] === true;
+        }
+
+        markReward(batch, name) {
+            this.checkDay();
+            if (this.memoryStorage.user?.dayUntil > Date.now() &&
+                this.current(batch, name)) this.set('game', name, true);
+        }
+
+        observeDay(user) {
+            const dayUntil = [user.nextDayTs, user.nextServerDayTs].map(value => Number(value) * 1000)
+                .find(value => value > Date.now());
+            if (dayUntil) this.set('user', 'dayUntil', dayUntil);
+        }
+
+        checkDay() {
+            if (this.memoryStorage.user?.dayUntil <= Date.now()) {
+                this.remove('user', 'dayUntil');
+                this.resetRewards();
+                this.invalidate();
+            }
+        }
+
+        read(name, allowEstimate = false) {
+            this.checkDay();
+            if (!allowEstimate && this.estimated.has(name)) return;
+            const game = this.memoryStorage.game;
+            if (!game || !Object.hasOwn(game, name)) return;
+            if (name === 'specialOffer_getAll' && Array.isArray(game[name]) && game[name].some(offer =>
+                Number(offer?.endTime) > 0 && Number(offer.endTime) * 1000 <= Date.now())) {
+                this.invalidate([name]);
+                return;
+            }
+            return structuredClone(game[name]);
+        }
+
+        begin(calls) {
+            this.checkDay();
+            const lastChange = new Map();
+            if (calls.some(call => ['titanArenaEndRaid', 'titanArenaEndBattle', 'titanArenaCompleteTier'].includes(call?.name)))
+                this.invalidate(['titanArenaFarmDailyReward']);
+            for (const [index, call] of calls.entries()) {
+                if (this.isRead(call?.name)) continue;
+                const sections = this.effects.get(call?.name) ?? Object.keys(this.lambdaFunctions);
+                for (const name of sections) lastChange.set(name, index);
+            }
+            // Detach only affected sections. Nothing is published until the RPC succeeds.
+            const before = new Map();
+            for (const name of lastChange.keys()) {
+                if (Object.hasOwn(this.memoryStorage.game ?? {}, name))
+                    before.set(name, name === 'userGetInfo' ? structuredClone(this.memoryStorage.game[name]) : this.memoryStorage.game[name]);
+            }
+            const estimated = new Set(this.estimated);
+            this.invalidate(lastChange.keys());
+            const revisions = new Map(this.revisions);
+            // A concurrent mutation may finish before this read returns.
+            for (const name of this.pendingChanges.keys()) revisions.delete(name);
+            for (const name of lastChange.keys())
+                this.pendingChanges.set(name, (this.pendingChanges.get(name) ?? 0) + 1);
+            return { calls, lastChange, revisions, before, estimated };
+        }
+
+        end(batch) {
+            for (const name of batch.lastChange.keys()) {
+                const remaining = this.pendingChanges.get(name) - 1;
+                if (remaining) this.pendingChanges.set(name, remaining);
+                else this.pendingChanges.delete(name);
+            }
+        }
+
+        current(batch, name) {
+            return !this.pendingChanges.has(name) && batch.revisions.get(name) === this.revisions.get(name);
+        }
+
+        restoreRejectedReward(batch, error) {
+            if (batch.calls.length !== 1 || (error?.rpcErrorName ?? error?.name) !== 'NotAvailable') return;
+            const [call] = batch.calls;
+            if ((error.rpcMethod ?? error.call?.name) !== call.name) return;
+            const description = error.rpcMethod ? error.message : error.description;
+            if (call.name === 'artifactFragmentBuy' &&
+                description?.startsWith(`Artifact #${Number(call.args?.artifactId)} purchase locked until `)) {
+                this.publish(batch);
+                return;
+            }
+            if (!['clan_prestigeFarmAllRewards', 'titanArenaFarmDailyReward'].includes(call.name)) return;
+            this.publish(batch);
+            if (call.name === 'titanArenaFarmDailyReward' ? description === 'titan arena daily reward' ||
+                /^up-to-date titanArenaProgress for user #\d+$/.test(description) :
+                description === 'Level reward not available') this.markReward(batch, call.name);
+        }
+
+        finish(batch, body, status) {
+            this.end(batch);
+            const { calls, lastChange } = batch;
+            if (status !== 200) return;
+            let data;
+            try { data = typeof body === 'string' ? JSON.parse(body) : body; }
+            catch { return; }
+            if (data?.error) {
+                this.restoreRejectedReward(batch, data.error);
+                return;
+            }
+            if (!Array.isArray(data?.results)) return;
+            // Replay affected sections in order. Publish independent reads directly.
+            const results = new Map(data.results.map(item => [item?.ident, item]));
+            this.applyChanges(batch, call => {
+                const item = results.get(call.ident);
+                return call.ident != null && !item?.error ? item?.result : null;
+            });
+            for (const call of calls) {
+                if (call?.ident == null) continue;
+                const item = results.get(call.ident);
+                if (!item?.result || item.error || item.result.error || item.result.response?.error) continue;
+                this.observeRewards(call.name, item.result);
+                if (!this.isRead(call.name)) continue;
+                if (!lastChange.has(call.name) &&
+                    this.current(batch, call.name) && !Object.keys(call.args ?? {}).length) {
+                    this.callFunction(call.name, item.result);
+                    invalidateUnitCollections(call.name);
+                } else if (call.name === 'userGetInfo' && item.result?.response?.id != null) {
+                    if (!this.memoryStorage.user?.info) this.set('user', 'info', structuredClone(item.result.response));
+                    if (String(this.memoryStorage.user.info.id) === String(item.result.response.id))
+                        this.observeDay(item.result.response);
+                    resolveUserStorage(item.result.response.id);
+                }
+            }
+        }
+
+        observeRewards(name, result) {
+            if (!['offerGetAll', 'specialOffer_getAll'].includes(name) &&
+                Array.isArray(result.specialOffers) && result.specialOffers.length)
+                this.invalidate(['specialOffer_getAll']);
+            if (this.rewards && !this.isRead(name) && this.effects.get(name)?.length !== 0) {
+                const rewards = this.rewards(name, result.response);
+                if (Number(rewards?.prestige) > 0) this.invalidate(['clan_prestigeFarmAllRewards']);
+            }
+        }
+
+        unchangedResult(name, result) {
+            // Only the observed empty outcomes preserve the mirrored sections.
+            if (Object.keys(result).length !== 1) return false;
+            const value = result.response;
+            if (name === 'grandFarmCoins') return Array.isArray(value?.reward) && !value.reward.length;
+            if (name === 'gacha_refill') return value === null;
+            if (name === 'titanArenaCheckForgotten')
+                return value?.result === false && Object.keys(value).length === 1;
+            if (name === 'titanArenaGetChestReward') return Array.isArray(value) && !value.length;
+            return value === null && ['missionGetReplace', 'heroesMerchantGet', 'newHeroNotification_get',
+                'socialQuestPost', 'socialQuestGroupJoin'].includes(name);
+        }
+
+        applyChanges(batch, resultFor) {
+            const { before, estimated, calls, lastChange } = batch;
+            if (!lastChange.size) return;
+            try {
+                for (const call of calls) {
+                    const name = call?.name;
+                    const result = resultFor(call);
+                    const ok = result && !result.error && Object.hasOwn(result, 'response') && !result.response?.error;
+                    if (this.isRead(name)) {
+                        if (ok && lastChange.has(name) && !Object.keys(call.args ?? {}).length &&
+                            result.response && typeof result.response === 'object') {
+                            before.set(name, structuredClone(result.response));
+                            estimated.delete(name);
+                        }
+                        continue;
+                    }
+                    if (ok && name === 'titanArenaFarmDailyReward' && result.response &&
+                        typeof result.response === 'object' && !Array.isArray(result.response) &&
+                        Object.values(result.response).every(reward => Number.isFinite(Number(reward?.coin?.[18])) &&
+                            Number(reward.coin[18]) >= 0)) this.markReward(batch, name);
+                    if (ok && name === 'clan_prestigeFarmAllRewards' &&
+                        (Array.isArray(result.response?.farmedPrestigeLevels) ||
+                         Array.isArray(result.response?.farmedPrestigeLevelsPaid))) this.markReward(batch, name);
+                    const affected = this.effects.get(name) ?? Object.keys(this.lambdaFunctions);
+                    if (!affected.length || (ok && this.unchangedResult(name, result))) continue;
+                    const updated = ok ? this.updateAction(name, call.args ?? {}, result.response, before, estimated) : [];
+                    for (const key of affected) if (!updated.includes(key)) before.delete(key);
+                }
+                this.publish(batch);
+            } catch (error) {
+                console.error('MemoryStorage update failed', error);
+            }
+        }
+
+        publish(batch) {
+            const { before, estimated } = batch;
+            for (const [key, value] of before) {
+                if (!this.current(batch, key)) continue;
+                if (estimated.has(key)) {
+                    this.set('game', key, value);
+                    this.estimated.add(key);
+                } else if (key === 'userGetInfo') this.callFunction(key, { response: value });
+                else this.set('game', key, value);
+            }
+        }
+
+        updateAction(name, args, response, state, estimated) {
+            if (name === 'dungeonStartBattle' && response?.attackers) return ['teamGetAll', 'teamGetFavor'];
+            const updated = [];
+            const user = state.get('userGetInfo');
+            const inventory = state.get('inventoryGet');
+            const positive = n => Number.isSafeInteger(n) && n > 0;
+            const valid = n => Number.isSafeInteger(n) && n >= 0;
+            const adjust = (object, key, delta) => {
+                if (!object || !valid(object[key]) || !valid(object[key] + delta)) return false;
+                object[key] += delta;
+                return true;
+            };
+            if (name === 'heroUpgradeSkill' && response === null) {
+                const hero = Object.values(state.get('heroGetAll') ?? {}).find(h => Number(h.id) === args.heroId);
+                const skills = Object.keys(hero?.skills ?? {}).filter(id => Number(theGame.lib?.skill?.[id]?.tier) === args.skill);
+                if (skills.length !== 1) return [];
+                const [id] = skills;
+                const level = hero.skills[id];
+                if (!positive(args.skill) || args.skill > 4 || !valid(level) || !positive(hero.level) || level >= hero.level) return [];
+                const points = user?.refillable?.find(entry => Number(entry.id) === 2);
+                if (!adjust(points, 'amount', -1) || !adjust(user, 'gold', -MemoryStorage.skillPrice(level))) return [];
+                hero.skills[id]++;
+                estimated.add('heroGetAll');
+                estimated.add('userGetInfo');
+                return ['heroGetAll', 'userGetInfo'];
+            }
+            if (!this.rewards) return [];
+            let rewards, cost = {}, count = 1, energy = 0;
+            if (name === 'missionRaid') {
+                const times = args.times;
+                if (!positive(times) || !response) return [];
+                const raids = Object.keys(response).filter(key => /^\d+$/.test(key));
+                if (raids.length !== times || raids.some(key => String(Number(key)) !== key || Number(key) >= times)) return [];
+                rewards = this.rewards(name, response);
+                if (!rewards) return [];
+                const definition = theGame.lib?.mission?.[args.id];
+                const mode = definition?.normalMode;
+                const stamina = Number(mode?.cost?.stamina ?? 0) + Number(mode?.tryCost?.stamina ?? 0);
+                energy = positive(stamina) ? times * stamina : NaN;
+                const mission = Object.values(state.get('missionGetAll') ?? {}).find(m => Number(m.id) === args.id);
+                if (definition && mission?.stars === 3 && adjust(mission, 'attempts', times) && adjust(mission, 'wins', times) &&
+                    (Number(definition.isHeroic) !== 1 || adjust(mission, 'triesSpent', times))) updated.push('missionGetAll');
+            } else if (name === 'hallOfFameFarmTrophyReward') {
+                rewards = this.rewards(name, response);
+                if (!rewards || !Object.keys(rewards).length) return [];
+                const trophy = state.get('hallOfFameGetTrophies')?.[args.trophyId];
+                if (trophy && ['champion', 'clan', 'server'].includes(args.rewardType)) {
+                    trophy[args.rewardType + 'RewardFarmed'] = true;
+                    updated.push('hallOfFameGetTrophies');
+                }
+                if (Object.keys(rewards).some(key => !/^(gold|starmoney|coin:\d+)$/.test(key))) return updated;
+            } else if (['grandFarmCoins', 'gacha_refill', 'titanArenaFarmDailyReward'].includes(name)) {
+                rewards = this.rewards(name, response);
+                if (!rewards || !Object.keys(rewards).length ||
+                    !Object.keys(rewards).every(key => /^coin:\d+$/.test(key))) return [];
+            } else if (name === 'mailFarm') {
+                const mail = state.get('mailGetAll');
+                const ids = args.letterIds;
+                if (!Array.isArray(ids) || !ids.length || !response || Array.isArray(response) ||
+                    Object.keys(response).length !== ids.length || !ids.every(id => Object.hasOwn(response, id))) return [];
+                rewards = this.rewards(name, response);
+                if (!rewards) return [];
+                if (Array.isArray(mail?.letters)) {
+                    const remaining = mail.letters.filter(letter => !Object.hasOwn(response, letter.id));
+                    if (mail.letters.length - remaining.length === ids.length) {
+                        mail.letters = remaining;
+                        updated.push('mailGetAll');
+                    }
+                }
+            } else if (name === 'expeditionFarm') {
+                rewards = this.rewards(name, response);
+            } else if (name === 'shopBuy') {
+                count = args.amount ?? 1;
+                cost = args.cost;
+                rewards = this.rewards(name, response);
+            } else if (['inventoryExchangeStones', 'inventoryExchangeTitanStones', 'titanSkinUpgrade'].includes(name)) {
+                cost = response?.cost;
+                rewards = this.rewards(name, response);
+            } else if (name === 'artifactChestOpen' && args.free === true) {
+                cost = { consumable: { 45: args.amount } };
+                rewards = this.rewards(name, response);
+            } else if (name === 'titanUseSummonCircle' && args.circleId === 1 && args.paid === false) {
+                cost = { coin: { 13: args.amount } };
+                rewards = this.rewards(name, response);
+            } else if (name === 'consumableUseTitanXp' || name === 'consumableUseHeroXp' || name === 'consumableUsePetXp') {
+                const gain = name === 'consumableUseTitanXp' ? response?.titanXp?.[args.titanId]
+                    : name === 'consumableUseHeroXp' ? response?.heroXp?.[args.heroId] : response?.petXp?.[args.petId];
+                if (!positive(gain) || !positive(args.libId)) return [];
+                cost = { consumable: { [args.libId]: args.amount } };
+                rewards = {};
+            } else if (name === 'artifactFragmentBuy') {
+                count = args.amount;
+                cost = theGame.lib?.artifact?.id?.[args.artifactId]?.fragmentBuyCost;
+                if (!positive(args.artifactId) || response?.fragmentArtifact?.[args.artifactId] !== count) return [];
+                rewards = { [`fragmentArtifact:${args.artifactId}`]: count };
+            } else return [];
+            if (!rewards || !positive(count) || !cost || typeof cost !== 'object' ||
+                (!['missionRaid', 'mailFarm', 'expeditionFarm', 'grandFarmCoins', 'gacha_refill',
+                    'titanArenaFarmDailyReward', 'hallOfFameFarmTrophyReward'].includes(name) && !Object.keys(cost).length)) return updated;
+            const changes = new Map(Object.entries(rewards));
+            if (name === 'shopBuy' && !changes.size) return updated;
+            if (!Object.keys(rewards).some(key => key === 'battlePassExp' || key.startsWith('battlePassExp:')))
+                updated.push('battlePass_getInfo', 'battlePass_getSpecial');
+            for (const [type, entries] of Object.entries(cost)) {
+                if (type === 'gold' && valid(entries)) changes.set(type, (changes.get(type) ?? 0) - count * entries);
+                else if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
+                    for (const [id, amount] of Object.entries(entries)) {
+                        if (!positive(amount)) return updated;
+                        const key = `${type}:${id}`;
+                        changes.set(key, (changes.get(key) ?? 0) - count * amount);
+                    }
+                } else return updated;
+            }
+            let inventoryKnown = Boolean(inventory);
+            for (const [key, delta] of changes) {
+                if (key === 'gold' || key === 'starmoney' && name === 'hallOfFameFarmTrophyReward') continue;
+                if (key.startsWith('battlePassExp:')) continue;
+                const [type, id, extra] = key.split(':');
+                if (extra !== undefined || !/^\d+$/.test(id) || !Object.hasOwn(inventory ?? {}, type)) return updated;
+                const items = inventory[type];
+                if (!items || typeof items !== 'object' || Array.isArray(items)) return updated;
+                const next = Number(items[id] ?? 0) + delta;
+                if (!valid(next)) inventoryKnown = false;
+                else if (next) items[id] = next;
+                else delete items[id];
+            }
+            if (inventoryKnown && changes.size) updated.push('inventoryGet');
+            if (user && valid(energy) && adjust(user, 'gold', changes.get('gold') ?? 0) &&
+                (!changes.has('starmoney') || adjust(user, 'starmoney', changes.get('starmoney'))) &&
+                (energy === 0 || adjust(user.refillable?.find(entry => Number(entry.id) === 1), 'amount', -energy)))
+                updated.push('userGetInfo');
+            return updated;
+        }
+
+        static skillPrice(level) {
+            return Math.ceil(573 * level ** 0.9 + level ** 2.379);
         }
 
         set(...args) {
@@ -1138,31 +1634,37 @@
     const memoryStorage = new MemoryStorage();
     //#endregion
 
-    //#region Capture account ID from game response
+    //#region Shared game responses and account ID
     let resolveUserStorage;
     const userStorageReady = new Promise(resolve => { resolveUserStorage = resolve; });
+    memoryStorage.setFunction('specialOffer_getAll', result => {
+        if (Array.isArray(result?.response))
+            memoryStorage.set('game', 'specialOffer_getAll', structuredClone(result.response));
+    });
+    for (const name of ['inventoryGet', 'missionGetAll', 'shopGetAll', 'heroGetAll', 'titanGetAll', 'pet_getAll',
+        'teamGetAll', 'teamGetFavor', 'roleAscension_getAll', 'mailGetAll', 'questGetAll',
+        'battlePass_getInfo', 'battlePass_getSpecial', 'hallOfFameGetTrophies']) {
+        memoryStorage.setFunction(name, result => {
+            const value = result?.response;
+            if (!value || typeof value !== 'object') return;
+            memoryStorage.estimated.delete(name);
+            memoryStorage.set('game', name, structuredClone(value));
+        });
+    }
     memoryStorage.setFunction('userGetInfo', result => {
         const user = result?.response;
-        if (user?.id == null)
-            return;
-        memoryStorage.set('user', 'info', user);
-
-        resolveUserStorage(user.id);
-    });
-    ajax.sendFilter.setFunction('post', '.*/api/$', async (header, response) => {
-        const data = typeof response === 'string' ? JSON.parse(response) : response;
-        if (!Array.isArray(data?.results))
-            return;
-
-        for (const item of data.results) {
-            if (!item || (typeof item.ident !== 'string' && typeof item.ident !== 'number'))
-                continue;
-            try {
-                await memoryStorage.callFunction(item.ident, item.result);
-            } catch (error) {
-                console.error('MemoryStorage callback failed:', item.ident, error);
-            }
+        if (user?.id == null) return;
+        if (memoryStorage.memoryStorage.user?.info?.id != null &&
+            String(memoryStorage.memoryStorage.user.info.id) !== String(user.id)) {
+            memoryStorage.resetRewards();
+            memoryStorage.remove('user', 'dayUntil');
+            memoryStorage.invalidate();
         }
+        memoryStorage.estimated.delete('userGetInfo');
+        memoryStorage.set('user', 'info', structuredClone(user));
+        memoryStorage.observeDay(user);
+        memoryStorage.set('game', 'userGetInfo', memoryStorage.memoryStorage.user.info);
+        resolveUserStorage(user.id);
     });
     //#endregion
 
@@ -1315,6 +1817,23 @@
     }
 
     class UserStorage {
+        static readSettings(userId) {
+            let value;
+            try { value = JSON.parse(localStorage.getItem(`${manifest.name}:${userId ?? 'default'}:settings`)); } catch { value = null; }
+            return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+        }
+
+        static clearCaptures(name) {
+            const prefix = `${name}:`;
+            const suffix = ':requestCapture';
+            const keys = [];
+            for (let index = 0; index < localStorage.length; index++) {
+                const key = localStorage.key(index);
+                if (key?.startsWith(prefix) && key.endsWith(suffix)) keys.push(key);
+            }
+            for (const key of keys) localStorage.removeItem(key);
+        }
+
         constructor(userId, scriptRegistry) {
             this.prefix = `${manifest.name}:${userId ?? 'default'}:`;
             this.scriptRegistry = scriptRegistry;
@@ -1323,19 +1842,34 @@
             this.pendingWrite = false;
             for (const name of ['settings', 'scriptTree', 'startTree', 'autoTree', 'restartTree']) {
                 let value;
-                try { value = JSON.parse(localStorage.getItem(this.prefix + name)); } catch { value = null; }
+                if (name === 'settings') value = UserStorage.readSettings(userId);
+                else try { value = JSON.parse(localStorage.getItem(this.prefix + name)); } catch { value = null; }
                 const initialize = name === 'settings'
                     ? !value || typeof value !== 'object' || Array.isArray(value)
                     : !Array.isArray(value);
-                if (initialize) {
-                    if (name === 'restartTree') {
-                        const copyTree = nodes => nodes.map(node => Array.isArray(node.children)
-                            ? { id: node.id, name: node.name, children: copyTree(node.children) }
-                            : { scriptName: node.scriptName });
-                        value = copyTree(this.scriptTree);
-                    } else value = name === 'settings' ? {} : [];
-                }
+                if (initialize) value = name === 'settings' ? {} : [];
                 let changed = false;
+                if (name === 'restartTree' && value.some(node => Array.isArray(node?.children))) {
+                    const flat = [];
+                    const byScript = new Map();
+                    const flatten = (nodes, enabled = true) => nodes.forEach(node => {
+                        if (Array.isArray(node?.children)) {
+                            flatten(node.children, enabled && node.restartSelected === true);
+                        } else if (typeof node?.scriptName === 'string' && scriptRegistry.has(node.scriptName)) {
+                            const selected = enabled && node.restartSelected === true;
+                            const existing = byScript.get(node.scriptName);
+                            if (existing) existing.restartSelected ||= selected;
+                            else {
+                                const entry = { scriptName: node.scriptName, restartSelected: selected };
+                                flat.push(entry);
+                                byScript.set(node.scriptName, entry);
+                            }
+                        }
+                    });
+                    flatten(value);
+                    value = flat;
+                    changed = true;
+                }
                 if (name !== 'settings') {
                     const found = new Set();
                     const reconcile = nodes => {
@@ -1660,6 +2194,7 @@
 
     //#region Initialize manifest and loader
     await manifest.load(5000);
+    UserStorage.clearCaptures(manifest.name);
     Loader.resourceBaseUrl = manifest.resource_BaseUrl;
     //#endregion
 
@@ -1703,6 +2238,7 @@
 
     const InterfaceRestart = await Loader.loadClass('InterfaceRestart');
     const InterfaceExecutionLog = await Loader.loadClass('InterfaceExecutionLog');
+    memoryStorage.rewards = InterfaceExecutionLog.rewards;
 
     class InterfaceScript {
         static registry = new Map();
@@ -1726,7 +2262,21 @@
         async run(ownParameters = {}) {
             const recorder = ownParameters.executionLogRecorder;
             this.logScope.recorder = recorder;
-            try { return await this.lambda({ ...this.parameter, ...ownParameters, changed: () => changes.add(this.name) }); }
+            const parameters = { ...this.parameter, ...ownParameters };
+            if (this.name === 'HERO_UPGRADE') {
+                for (const [name, old] of [['buySoulsMode', 'buyHeroSouls'], ['farmSoulsMode', 'farmSouls']])
+                    if (ownParameters[name] == null && typeof ownParameters[old] === 'boolean')
+                        parameters[name] = ownParameters[old] ? 'evolution' : 'none';
+            }
+            for (const [name, example] of Object.entries(this.parameter)) {
+                if (parameters[name] != null) continue;
+                if (typeof example === 'number') parameters[name] = 0;
+                else if (typeof example === 'string') parameters[name] = '';
+                else if (typeof example === 'boolean') parameters[name] = false;
+                else if (Array.isArray(example)) parameters[name] = [];
+                else if (example && typeof example === 'object') parameters[name] = {};
+            }
+            try { return await this.lambda({ ...parameters, changed: () => changes.add(this.name) }); }
             finally { if (this.logScope.recorder === recorder) this.logScope.recorder = null; }
         }
     }
@@ -1734,21 +2284,26 @@
     const unitCollections = new (await Loader.loadClass('InterfaceUnitCollections'))();
     const { heroes: interfaceHeroes, titans: interfaceTitans, pets: interfacePets } = unitCollections;
     const unitStates = {
-        hero: { collection: interfaceHeroes, revision: 0, loaded: -1 },
-        titan: { collection: interfaceTitans, revision: 0, loaded: -1 },
-        pet: { collection: interfacePets, revision: 0, loaded: -1 }
+        hero: { method: 'heroGetAll', collection: interfaceHeroes, revision: 0, loaded: -1 },
+        titan: { method: 'titanGetAll', collection: interfaceTitans, revision: 0, loaded: -1 },
+        pet: { method: 'pet_getAll', collection: interfacePets, revision: 0, loaded: -1 }
     };
-    invalidateUnitCollections = () => {
-        for (const state of Object.values(unitStates)) state.revision++;
+    invalidateUnitCollections = name => {
+        for (const state of Object.values(unitStates))
+            if (state.method === name) state.revision++;
     };
     async function getUnitData(kind) {
+        memoryStorage.checkDay();
         const state = unitStates[kind];
         if (!state) throw new TypeError('Invalid unit kind');
-        while (state.loaded !== state.revision) {
+        if (state.loaded !== state.revision) {
             if (!state.pending) {
                 const revision = state.revision;
                 state.pending = state.collection.refresh({ api: gameApi, assets: gameAssets })
-                    .then(() => { state.loaded = revision; })
+                    .then(() => {
+                        if (!memoryStorage.estimated.has(state.method) &&
+                            Object.hasOwn(memoryStorage.memoryStorage.game ?? {}, state.method)) state.loaded = revision;
+                    })
                     .finally(() => { state.pending = null; });
             }
             await state.pending;
@@ -1768,8 +2323,22 @@
 
     //#region Read account storage and reconcile trees
     const userStorage = new UserStorage(await userStorageReady, InterfaceScript.registry); // Await the real login and user info retrieval to ensure userStorage is ready for use
+    ajax.hideDonationOffers = userStorage.settingsGet('hideDonationOffers') === true;
+    const InterfaceUnitPalette = await Loader.loadClass('InterfaceUnitPalette');
+    InterfaceUnitPalette.storage = userStorage;
     const RequestCapture = await Loader.loadClass('InterfaceRequestCapture');
     const requestCapture = new RequestCapture(userStorage);
+    const archiveRequestCapture = async () => {
+        const filename = `requests-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+        try {
+            return await requestCapture.archive(async content =>
+                (await bridge.saveExecutionLog(filename, content))?.completed === true);
+        } catch (error) {
+            console.error('Unable to archive request capture:', error);
+            return false;
+        }
+    };
+    await archiveRequestCapture();
     ajax.capture = requestCapture;
     for (const [key, fallback] of [['rebootCountdown', 10], ['sessionReloadHours', 4]]) {
         if (userStorage.settingsGet(key) == null)
@@ -1899,10 +2468,9 @@
     let currentLog, messageLog;
     const executionLog = new InterfaceExecutionLog(userStorage, {
         getUser: () => memoryStorage.memoryStorage.user?.info,
-        refreshUser: async () => {
-            const info = await gameApi.call('userGetInfo');
-            memoryStorage.set('user', 'info', info);
-            return info;
+        refreshUser: () => {
+            memoryStorage.remove('game', 'userGetInfo');
+            return gameApi.call('userGetInfo');
         }
     });
 
@@ -2003,6 +2571,7 @@
         if (section.id === 'settingsSection') {
             const form = section.querySelector('form');
             form.elements.valkyriesBlessing.checked = userStorage.settingsGet('valkyriesBlessing') === true;
+            form.elements.hideDonationOffers.checked = userStorage.settingsGet('hideDonationOffers') === true;
             form.elements.messageTTL.value = userStorage.settingsGet('messageTTL') ?? 0;
             form.elements.messageLimit.value = userStorage.settingsGet('messageLimit') ?? 20;
             form.elements.executionLogAutoExport.checked = userStorage.settingsGet('executionLogAutoExport') === true;
@@ -2092,6 +2661,8 @@
         if (!Number.isFinite(ttl) || ttl < 0 || !Number.isFinite(limit) || limit < 1) return;
         valkyriesBlessing = form.elements.valkyriesBlessing.checked;
         userStorage.settingSet('valkyriesBlessing', valkyriesBlessing);
+        ajax.hideDonationOffers = form.elements.hideDonationOffers.checked;
+        userStorage.settingSet('hideDonationOffers', ajax.hideDonationOffers);
         userStorage.settingSet('messageTTL', ttl);
         userStorage.settingSet('messageLimit', limit);
         userStorage.settingSet('executionLogAutoExport', form.elements.executionLogAutoExport.checked);
@@ -2104,7 +2675,13 @@
     }
 
     let restartPageSelected = new Set();
+    function sortedRestartScripts() {
+        return [...userStorage.restartTree].sort((a, b) =>
+            I18N(`NAV_${a.scriptName}`).localeCompare(I18N(`NAV_${b.scriptName}`), i18n.language));
+    }
     function onRestartPageChange(event) {
+        const scrollArea = event.currentTarget.closest('.interface-scroll-area');
+        const scrollTop = scrollArea.scrollTop;
         const key = event.currentTarget.value;
         if (event.currentTarget.checked) {
             restartPageSelected.add(key);
@@ -2131,6 +2708,7 @@
         save(userStorage.restartTree);
         userStorage.flush();
         document.getElementById('restartPageTree').refresh();
+        scrollArea.scrollTop = scrollTop;
     }
     function onRestartSettingChange(event) {
         const input = event.currentTarget;
@@ -2387,10 +2965,7 @@
     }
 
     const incompleteScripts = new Set([
-        'ADVENTURE', 'ADVENTURE_SOLO', 'ASGARD_MINIONS',
-        'BOSS', 'CAMPAIGN', 'CLAN_DUNGEON', 'HERO_SKILLS', 'INVENTORY_BOXES',
-        'HERO_TITAN_GIFT', 'HERO_UPGRADE', 'HERO_XP', 'NEW_YEAR_GIFTS',
-        'TITAN_ARENA', 'TOWER', 'EPIC_BRAWL', 'DAILY_QUESTS', 'BUY_OUTLAND', 'SEERGAME', 'CLAN_STAT',
+        'DAILY_QUESTS', 'BUY_OUTLAND', 'SEERGAME', 'CLAN_STAT',
         'CHANGE_MAP', 'OASLO_TOOL', 'ARCHDEMON', 'FURNACE_OF_SOULS', 'PUMPKINS', 'TIDY_INVENTORY'
     ]);
 
@@ -2414,6 +2989,7 @@
         const section = node.scriptName;
         const scriptName = I18N(`NAV_${section}`);
         const messageId = messageLog.write(scriptName, { pending: true });
+        currentLog.write(`${scriptName} — ${I18N('SCRIPT_RUNNING')}`, { id: section });
         const captureScope = requestCapture.beginScript(section);
         let reportedFailure = false;
         const disableScript = () => {
@@ -2431,35 +3007,31 @@
         };
         const executionLogRecorder = token.logContext ? executionLog.rewardRecorder(token.logContext, section) : null;
         const actionReports = {
-            HERO_SKILLS: 'SCRIPT_SKILLS_UPGRADED',
-            HERO_TITAN_GIFT: 'SCRIPT_SKILLS_UPGRADED',
-            HERO_ARTIFACT_UPGRADE: 'SCRIPT_COSMETIC_UPGRADED',
-            HERO_SKIN_UPGRADE: 'SCRIPT_COSMETIC_UPGRADED',
-            TITAN_ARTIFACT_UPGRADE: 'SCRIPT_COSMETIC_UPGRADED',
-            PET_STONES: 'SCRIPT_COSMETIC_UPGRADED',
-            PET_XP: 'SCRIPT_COSMETIC_UPGRADED',
+            UPGRADE_PET: 'SCRIPT_COSMETIC_UPGRADED',
+            UPGRADE_TITAN: 'SCRIPT_COSMETIC_UPGRADED',
             ENERGY_BOTTLES: 'SCRIPT_RESOURCE_OPENED',
             EPIC_BRAWL: 'SCRIPT_RESOURCE_OPENED',
             ADVENTURE_RAID: 'SCRIPT_ADVENTURE_RAID_DONE',
-            NEW_YEAR_GIFTS: 'SCRIPT_NEW_YEAR_GIFT_OPENED',
-            POWER_TOURNAMENT_REWARDS: 'SCRIPT_POWER_TOURNAMENT_COLLECTED',
-            SEND_GUILD_GIFTS: 'SCRIPT_GUILD_GIFTS_SENT'
+            REWARDS: 'SCRIPT_GUILD_GIFTS_SENT'
         };
         const eventReports = {
             BOSS: ['SCRIPT_BOSS_WON', 'SCRIPT_BOSS_RAIDED'],
             EXPEDITIONS: ['SCRIPT_EXPEDITION_SENT'],
-            QUEST_REWARDS: ['SCRIPT_SHOWCASE_COLLECTED'],
-            SUBSCRIPTION_GIFT: ['SCRIPT_FREE_GIFT_COLLECTED'],
+            REWARDS: ['SCRIPT_SHOWCASE_COLLECTED', 'SCRIPT_FREE_GIFT_COLLECTED',
+                'SCRIPT_NEW_YEAR_GIFT_OPENED', 'SCRIPT_POWER_TOURNAMENT_COLLECTED'],
             TOWER: ['SCRIPT_TOWER_FAST_COLLECTED']
         };
         let previousActions = 0;
         let previousProgress = 0;
+        let showedProgress = false;
+        const asgardLines = [];
+        let asgardStatus = '';
+        let asgardCancelled = 0;
         let pendingLog = Promise.resolve();
         const report = (key, value, options = {}) => {
             if (key === 'SCRIPT_NOTHING_TO_COLLECT') return;
             if (executionLogRecorder && section === 'TITAN_ARENA' && [
-                'SCRIPT_TITAN_ARENA_TIER', 'SCRIPT_TITAN_ARENA_CALCULATING', 'SCRIPT_TITAN_ARENA_FINISHING',
-                'SCRIPT_TITAN_ARENA_SCORE', 'SCRIPT_TITAN_ARENA_NO_WIN', 'SCRIPT_TITAN_ARENA_REWARDS_COLLECTED'
+                'SCRIPT_TITAN_ARENA_NO_WIN'
             ].includes(key)) {
                 const response = { code: key, message: I18N(key), ...(value === undefined ? {} : { value }) };
                 pendingLog = pendingLog.then(() => executionLogRecorder(null, { method: 'status', response }))
@@ -2472,26 +3044,43 @@
                     message: String(error?.message ?? error),
                     source: String(value ?? ''),
                     ...(error?.rpcMethod ? { rpcMethod: String(error.rpcMethod) } : {}),
-                    ...(error?.rpcErrorName ? { rpcErrorName: String(error.rpcErrorName) } : {})
+                    ...(error?.rpcErrorName ? { rpcErrorName: String(error.rpcErrorName) } : {}),
+                    ...(error?.rpcResponse != null ? { rpcResponse: error.rpcResponse } : {})
                 };
                 pendingLog = pendingLog.then(() => executionLogRecorder(null, { method: 'error', response }))
                     .catch(error => console.error('Execution log could not record error:', error));
             }
             if (options.error) {
-                reportedFailure = true;
+                if (['REWARDS', 'TITAN_ARENA'].includes(section) && options.rewardSource) {
+                    const flag = options.rewardFlag;
+                    const defaults = InterfaceScript.getScript(section).parameter;
+                    if (Object.hasOwn(defaults, flag) && typeof defaults[flag] === 'boolean' && treePath(tree, section)) {
+                        userStorage.treeSetParam(tree, section, flag, false);
+                        userStorage.flush();
+                        if (scriptSettings.tree === tree && scriptSettings.name === section) {
+                            const entry = scriptSettings.entries.find(item => item.name === flag);
+                            if (entry) entry.value = false;
+                            const input = document.querySelector('#scriptSettings form')?.elements.namedItem(flag);
+                            if (input) input.checked = false;
+                        }
+                        refreshTree(tree);
+                    }
+                } else reportedFailure = true;
                 requestCapture.failScript(captureScope, options.error);
             }
             let amount = 0;
-            if (actionReports[section] === key && Number.isSafeInteger(value) && value > previousActions) {
+            if (options.progressOnly) {
+                // Intermediate UI updates do not add actions to the execution log.
+            } else if (actionReports[section] === key && Number.isSafeInteger(value) && value > previousActions) {
                 amount = value - previousActions;
                 previousActions = value;
             } else if (eventReports[section]?.includes(key)) amount = 1;
-            else if ((section === 'COMMUNITY_GIFTS' && key === 'SCRIPT_COMMUNITY_GIFTS_COLLECTED') ||
+            else if ((section === 'REWARDS' && key === 'SCRIPT_COMMUNITY_GIFTS_COLLECTED') ||
                 (section === 'ITEM_EXCHANGE' && key === 'SCRIPT_EXCHANGE_PROGRESS')) {
                 const match = /^(\d+)\/(\d+)$/.exec(String(value));
                 const progress = match ? Number(match[1]) : 0;
                 if (Number.isSafeInteger(progress) && progress > previousProgress) {
-                    amount = section === 'COMMUNITY_GIFTS' ? progress - previousProgress : 1;
+                    amount = section === 'REWARDS' ? progress - previousProgress : 1;
                     previousProgress = progress;
                 }
             }
@@ -2499,19 +3088,35 @@
                 pendingLog = pendingLog.then(() => executionLogRecorder(amount))
                     .catch(error => console.error('Execution log could not record action:', error));
             }
-            const text = `${I18N(key)}${value === undefined ? '' : `: ${value}`}`;
+            const reason = options.error?.rpcResponse?.results?.find(item => item.ident === 'body')?.result?.response?.reason;
+            const cancelled = options.asgardCancelled;
+            const suffix = cancelled != null && key !== 'SCRIPT_ASGARD_CANCEL_COUNT' ? ` — ${I18N('SCRIPT_ASGARD_CANCEL_COUNT')}: ${cancelled}` : '';
+            const text = `${I18N(key)}${value === undefined ? '' : `: ${value}`}${reason ? `: ${reason}` : ''}${suffix}`;
             if (!options.logOnly && key !== 'SCRIPT_DAILY_BONUS_ALREADY_COLLECTED' &&
-                !(key === 'SCRIPT_COMMUNITY_GIFTS_COLLECTED' && /^0\//.test(String(value))))
-                currentLog.write(`${I18N(`NAV_${section}`)} — ${value === undefined ? I18N(key) : value}`, { id: section });
+                !(key === 'SCRIPT_COMMUNITY_GIFTS_COLLECTED' && /^0\//.test(String(value)))) {
+                if (section === 'ASGARD_MINIONS' && options.asgardPart) {
+                    asgardCancelled = options.asgardCancelled ?? asgardCancelled;
+                    if (options.asgardPart === 'start') { asgardLines.push(`${I18N(key)}: ${value}`); asgardStatus = ''; }
+                    else if (options.asgardPart === 'name') asgardLines[asgardLines.length - 1] += ` — ${value}`;
+                    else if (options.asgardPart === 'result') { asgardLines[asgardLines.length - 1] += ` | ${value}`; asgardStatus = ''; }
+                    else if (options.asgardPart === 'estimate') { asgardLines[asgardLines.length - 1] += ` | ${I18N(key)}: ${value}`; asgardStatus = ''; }
+                    else if (options.asgardPart === 'cancel') { asgardLines[asgardLines.length - 1] += ` | ${I18N('SCRIPT_ASGARD_CANCELLED')}`; asgardStatus = ''; }
+                    else asgardStatus = ` | ${I18N(key)}: ${value}`;
+                    currentLog.write(`${scriptName}\n${asgardLines.join('\n')}${asgardStatus}`, { id: section });
+                } else currentLog.write(`${scriptName} — ${text}`, { id: section });
+                showedProgress = true;
+            }
             if (!options.logOnly) messageLog.write(`${scriptName} — ${text}`, { id: messageId, pending: true });
         };
         try {
             const result = await InterfaceScript.getScript(section).run({ ...(tree === 'scriptTree' ? {} : userStorage.scriptGet(section)), ...node.params, report, token, context, executionLogRecorder });
             if (token.stopped) report('SCRIPT_STOPPED');
             else if (result) report(result);
+            else if (section === 'ASGARD_MINIONS') report('SCRIPT_ASGARD_CANCEL_COUNT', asgardCancelled);
+            if (!showedProgress) currentLog.write(`${scriptName} — ${I18N(result || 'SCRIPT_DONE')}`, { id: section });
             if (!token.stopped && executionLogRecorder && new Set([
-                'SCRIPT_ADVENTURE_NO_WIN', 'SCRIPT_ASGARD_INCOMPLETE_TEAM', 'SCRIPT_DUNGEON_NO_TEAM',
-                'SCRIPT_DUNGEON_NO_SAFE_WIN', 'SCRIPT_DUNGEON_NO_WIN', 'SCRIPT_TITAN_ARENA_NO_WIN',
+                'SCRIPT_ADVENTURE_NO_WIN', 'SCRIPT_ASGARD_INCOMPLETE_TEAM', 'SCRIPT_ASGARD_AUTO_INCOMPLETE', 'SCRIPT_DUNGEON_NO_TEAM',
+                'SCRIPT_DUNGEON_NO_SAFE_WIN', 'SCRIPT_DUNGEON_NO_WIN', 'SCRIPT_TITAN_ARENA_NO_WIN', 'SCRIPT_TITAN_ARENA_MANUAL_FINISH',
                 'SCRIPT_TOWER_NEEDS_BATTLE', 'SCRIPT_TOWER_UNSAFE_BATTLE', 'SCRIPT_NOT_IMPLEMENTED'
             ]).has(result)) {
                 try { await executionLogRecorder(null, { method: 'status', response: { code: result, message: I18N(result) } }); }
@@ -2530,18 +3135,23 @@
                         name: String(error?.name ?? 'Error'),
                         message: String(error?.message ?? error),
                         ...(error?.rpcMethod ? { rpcMethod: String(error.rpcMethod) } : {}),
-                        ...(error?.rpcErrorName ? { rpcErrorName: String(error.rpcErrorName) } : {})
+                        ...(error?.rpcErrorName ? { rpcErrorName: String(error.rpcErrorName) } : {}),
+                        ...(error?.rpcResponse != null ? { rpcResponse: error.rpcResponse } : {})
                     } });
                 } catch (logError) { console.error('Execution log could not record script error:', logError); }
             }
             disableScript();
-            const text = error?.message?.startsWith('SCRIPT_') ? I18N(error.message) : String(error?.message ?? error);
+            const message = error?.message?.startsWith('SCRIPT_') ? I18N(error.message) : String(error?.message ?? error);
+            const reason = error?.rpcResponse?.results?.find(item => item.ident === 'body')?.result?.response?.reason;
+            const text = reason ? `${message}: ${reason}` : message;
             currentLog.write(`${I18N(`NAV_${section}`)} — ${text}`, { id: section });
             messageLog.write(`${scriptName} — ${text}`, { id: messageId, pending: true });
             return false;
         } finally {
             messageLog.finish(messageId);
             requestCapture.endScript(captureScope);
+            const unitKind = { HERO_UPGRADE: 'hero', UPGRADE_TITAN: 'titan', UPGRADE_PET: 'pet' }[section];
+            if (unitKind) void refreshUnitPalette(unitKind).catch(error => console.warn('Unable to update unit palette:', unitKind, error));
         }
     }
 
@@ -2604,7 +3214,10 @@
             autopilotTask.stop();
             sessionReloadTask.stop();
         },
-        onReset: logRestart,
+        onReset: async (reason, block) => {
+            logRestart(reason, block);
+            await archiveRequestCapture();
+        },
         waitForStorage: async () => quotaSave ? (await quotaSave) !== false : true,
         startedAt: sessionStartedAt
     });
@@ -2701,7 +3314,6 @@
 
     function onPlayerActivity(event) {
         if (!event.isTrusted) return;
-        invalidateUnitCollections();
         lastPlayerActivity = Date.now();
         if (activeManualScript?.name === 'autopilot') {
             activeManualScript.playerInterrupted = true;
@@ -2777,18 +3389,35 @@
             inventoryChoices: null,
             entries: Object.entries(script.parameter).filter(() => item.node.scriptName !== 'INVENTORY_BOXES').map(([name, initial]) => ({
                 name,
-                type: typeof initial,
-                value: saved[name] ?? initial,
+                type: item.node.scriptName === 'HERO_UPGRADE' && ['buySoulsMode', 'farmSoulsMode'].includes(name) ? 'soulMode' : ['UPGRADE_PET', 'UPGRADE_TITAN', 'HERO_UPGRADE'].includes(item.node.scriptName) && name === 'mode' ? 'petOrder' : typeof initial,
+                value: saved[name] ?? (item.node.scriptName === 'HERO_UPGRADE' && name === 'buySoulsMode' && typeof saved.buyHeroSouls === 'boolean' ? (saved.buyHeroSouls ? 'evolution' : 'none') :
+                    item.node.scriptName === 'HERO_UPGRADE' && name === 'farmSoulsMode' && typeof saved.farmSouls === 'boolean' ? (saved.farmSouls ? 'evolution' : 'none') : initial),
                 initial,
-                label: item.node.scriptName === 'CLAN_DUNGEON' && name === 'avoidDeaths' ? 'SETTING_DUNGEON_AVOID_DEATHS'
+                label: ['UPGRADE_PET', 'UPGRADE_TITAN', 'HERO_UPGRADE'].includes(item.node.scriptName) && name === 'mode' ? 'SCRIPT_OPTION_LEADERFIRST'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'depth' ? 'SCRIPT_HERO_DEPTH'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'buySoulsMode' ? 'NAV_BUY_HERO_SOULS'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'farmSoulsMode' ? 'SCRIPT_OPTION_FARMSOULS'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'skills' ? 'NAV_HERO_SKILLS'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'ascension' ? 'NAV_HERO_ASCENSION'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'titanGift' ? 'NAV_HERO_TITAN_GIFT'
+                    : item.node.scriptName === 'HERO_UPGRADE' && name === 'allowPurchase' ? 'SCRIPT_TITAN_BUY_FRAGMENTS'
+                    : item.node.scriptName === 'UPGRADE_TITAN' && name === 'depth' ? 'SCRIPT_TITAN_DEPTH'
+                    : item.node.scriptName === 'UPGRADE_TITAN' && name === 'allowPurchase' ? 'SCRIPT_TITAN_BUY_FRAGMENTS'
+                    : item.node.scriptName === 'CLAN_DUNGEON' && name === 'avoidDeaths' ? 'SETTING_DUNGEON_AVOID_DEATHS'
                     : item.node.scriptName === 'BOSS' && name === 'battles' ? 'SCRIPT_OPTION_OUTLANDBATTLES'
-                    : item.node.scriptName === 'HERO_SKILLS' && name === 'reserveGold' ? 'SCRIPT_OPTION_SKILLSRESERVEGOLD'
+                    : item.node.scriptName === 'ASGARD_MINIONS' && name === 'autoTeam' ? 'SCRIPT_ASGARD_AUTO_TEAM'
                     : `SCRIPT_OPTION_${name.toUpperCase()}`,
-                min: ['HERO_UPGRADE', 'HERO_SKILLS', 'ITEM_EXCHANGE', 'ENERGY_BOXES', 'TITAN_ARENA', 'ADVENTURE', 'ADVENTURE_SOLO'].includes(item.node.scriptName) || name === 'limit' ? 0 : 1
+                min: ['HERO_UPGRADE', 'UPGRADE_PET', 'UPGRADE_TITAN', 'ITEM_EXCHANGE', 'ENERGY_BOXES', 'TITAN_ARENA', 'ADVENTURE', 'ADVENTURE_SOLO'].includes(item.node.scriptName) || name === 'limit' ? 0 : 1
             }))
         };
         document.getElementById('scriptSettingsTitle').textContent = `${I18N(`NAV_${scriptSettings.name}`)} — ${I18N('SCRIPT_CONFIGURE')}`;
         document.getElementById('scriptSettingsFields').refresh();
+        document.getElementById('petManualButton').hidden = scriptSettings.name !== 'UPGRADE_PET';
+        document.getElementById('petManualButton').disabled = !paletteStates.pet.ready;
+        document.getElementById('titanManualButton').hidden = scriptSettings.name !== 'UPGRADE_TITAN';
+        document.getElementById('titanManualButton').disabled = !paletteStates.titan.ready;
+        document.getElementById('heroManualButton').disabled = !paletteStates.hero.ready;
+        document.getElementById('heroManualButton').hidden = scriptSettings.name !== 'HERO_UPGRADE';
         const choicesPanel = document.getElementById('inventoryChoiceSettings');
         choicesPanel.replaceChildren();
         choicesPanel.hidden = scriptSettings.name !== 'INVENTORY_BOXES';
@@ -2827,6 +3456,8 @@
             const input = event.currentTarget.elements.namedItem(entry.name);
             let value = input.value;
             if (entry.type === 'boolean') value = input.checked;
+            else if (entry.type === 'petOrder' && !['leader', 'balance', 'manual'].includes(value)) return;
+            else if (entry.type === 'soulMode' && !['all', 'max', 'evolution', 'none'].includes(value)) return;
             else if (entry.type === 'number') {
                 value = Number(value);
                 if (!Number.isFinite(value)) return;
@@ -2855,6 +3486,189 @@
             panel.hidden = panel.id !== sections[scriptSettings.tree];
         document.getElementById('interfaceLog').hidden = scriptSettings.tree !== 'scriptTree';
     }
+
+
+    const paletteStates = {
+        hero: { kind: 'hero', collection: interfaceHeroes, keys: ['heroUpgrade:order', 'heroUpgrade:order:controls'], title: 'SCRIPT_HERO_MANUAL', button: 'heroManualButton', dialog: 'heroPaletteDialog', ready: false },
+        titan: { kind: 'titan', collection: interfaceTitans, keys: ['titanUpgrade:order', 'titanUpgrade:order:controls'], title: 'SCRIPT_TITAN_MANUAL', button: 'titanManualButton', dialog: 'titanPaletteDialog', ready: false },
+        pet: { kind: 'pet', collection: interfacePets, keys: ['petUpgrade:order', 'petUpgrade:order:controls'], title: 'SCRIPT_PET_MANUAL', button: 'petManualButton', dialog: 'petPaletteDialog', ready: false }
+    };
+    let palettePreparationTask;
+    const titanElementColors = { water: '#4da7e8', fire: '#df4040', earth: '#64a84c', light: '#e8cf70', dark: '#46b7bd', distortion: '#ca70e9' };
+
+    function decorateUnitCard(card, unit) {
+        const properties = unit.properties;
+        const teamLevel = Number(memoryStorage.memoryStorage.user?.info?.level);
+        card.hidden = unit.isFullyUpgraded(theGame.lib, teamLevel);
+        if (unit.kind === 'titan') {
+            const element = theGame.lib?.titan?.[unit.id]?.element;
+            const color = titanElementColors[element];
+            if (color) card.style.setProperty('--unit-rank-color', color);
+            else card.style.removeProperty('--unit-rank-color');
+        } else {
+            const color = String(theGame.lib?.enum?.heroColor?.[properties.color]?.textColor ?? '');
+            if (/^0x[0-9a-f]{6}$/i.test(color)) card.style.setProperty('--unit-rank-color', `#${color.slice(2)}`);
+            else card.style.removeProperty('--unit-rank-color');
+        }
+        const level = card.querySelector('[data-key="level"] [data-property]');
+        if (level) level.textContent = properties.level;
+        const stars = card.querySelector('[data-key="star"] [data-property]');
+        if (stars) stars.textContent = '\u2605'.repeat(Number(properties.star) || 0);
+    }
+
+    function decoratePaletteCard(card, unit) {
+        decorateUnitCard(card, unit);
+        const labels = { levelLimit: 'SCRIPT_OPTION_EXPERIENCE', colorLimit: 'SCRIPT_HERO_COLOR',
+            skinLimit: 'SCRIPT_OPTION_SKINS', artifact0Limit: 'SCRIPT_HERO_ARTIFACT_0',
+            artifact1Limit: 'SCRIPT_HERO_ARTIFACT_1', artifact2Limit: 'SCRIPT_HERO_ARTIFACT_2' };
+        for (const entry of card.querySelectorAll('.interface-palette-overlay-entry')) {
+            const label = labels[entry.dataset.key];
+            if (label) entry.dataset.label = I18N(label);
+        }
+    }
+
+    function paletteParameterMaxed(unit, key) {
+        const state = unit.properties;
+        const library = theGame.lib;
+        if (key === 'levelLimit') {
+            const teamLevel = Number(memoryStorage.memoryStorage.user?.info?.level);
+            return unit.hasMaxLevel(teamLevel, library);
+        }
+        if (key === 'colorLimit') {
+            const colors = library?.hero?.[unit.id]?.color;
+            const color = Number(state.color);
+            return Number.isSafeInteger(color) && colors?.[color] != null && colors[color + 1] == null;
+        }
+        if (key === 'skinLimit') {
+            const skins = Object.entries(state.skins ?? {});
+            return skins.length > 0 && skins.every(([id, level]) => {
+                const levels = library?.skin?.[id]?.statData?.levels;
+                const current = Number(level);
+                return levels && Number.isSafeInteger(current) && current >= 0 &&
+                    levels[current] != null && levels[current + 1] == null;
+            });
+        }
+        const artifact = /^artifact([0-2])Limit$/.exec(key);
+        if (artifact && unit.kind === 'hero') {
+            const slot = Number(artifact[1]);
+            const level = Number(state.artifacts?.[slot]?.level);
+            const artifactId = library?.hero?.[unit.id]?.artifacts?.[slot];
+            const definition = library?.artifact?.id?.[artifactId];
+            const levels = library?.artifact?.type?.[definition?.type]?.levels;
+            return levels && Number.isSafeInteger(level) && level >= 0 &&
+                levels[level] != null && levels[level + 1] == null;
+        }
+        return false;
+    }
+
+    async function refreshUnitPalette(kind) {
+        const state = paletteStates[kind];
+        if (!state.ready) return;
+        if (state.pending) return state.pending;
+        state.pending = (async () => {
+            await getUnitData(kind);
+            const dialog = document.getElementById(state.dialog);
+            const grid = dialog.querySelector('.interface-palette-grid');
+            const shown = new Set([...grid.querySelectorAll('.interface-palette-item')].map(card => Number(card.dataset.unitId)));
+            const added = Object.values(state.collection).map(unit => unit.id).filter(id => !shown.has(id));
+            for (const id of added) if (!state.palette.includes(id)) state.palette.push(id);
+            if (added.length) await state.palette.render(grid, () => true, '', decoratePaletteCard, added);
+            if (added.length) userStorage.set(state.keys[0], JSON.stringify([...state.palette]));
+            for (const card of grid.querySelectorAll('.interface-palette-item')) {
+                const unit = state.collection[Number(card.dataset.unitId)];
+                if (unit) decorateUnitCard(card, unit);
+            }
+        })().finally(() => { state.pending = null; });
+        return state.pending;
+    }
+
+    async function prepareUnitPalettes() {
+        if (activeManualScript || !gameApi.headers || !theGame.lib) return;
+        for (const state of Object.values(paletteStates)) {
+            if (state.ready || activeManualScript) continue;
+            try {
+                await getUnitData(state.kind);
+                if (activeManualScript) return;
+                const palette = new InterfaceUnitPalette(state.collection, state.keys[0]);
+                palette.overlay('nw', 'level').overlay('n', 'star');
+                if (state.kind === 'pet') {
+                    palette.limit('sw', 'levelLimit');
+                    const petColors = new Set(Object.values(state.collection).flatMap(pet => Object.keys(theGame.lib?.hero?.[pet.id]?.color ?? {})));
+                    const colors = Object.fromEntries(Object.entries(theGame.lib?.enum?.heroColor ?? {}).filter(([id]) => petColors.has(id)));
+                    palette.colorLimit('se', 'colorLimit', colors);
+                } else if (state.kind === 'titan') {
+                    palette.limit('sw', 'levelLimit').limit('se', 'skinLimit');
+                } else {
+                    palette.limit('sw', 'levelLimit').colorLimit('sw', 'colorLimit', theGame.lib?.enum?.heroColor ?? {})
+                        .limit('sw', 'skinLimit').limit('se', ['artifact0Limit', 'artifact1Limit', 'artifact2Limit']);
+                }
+                const known = new Set(palette);
+                for (const unit of Object.values(state.collection)) if (!known.has(unit.id)) palette.push(unit.id);
+                if (palette.length !== known.size) userStorage.set(state.keys[0], JSON.stringify([...palette]));
+                const dialog = document.getElementById(state.dialog);
+                await palette.render(dialog.querySelector('.interface-palette-grid'), () => true, '', decoratePaletteCard);
+                state.palette = palette;
+                state.ready = true;
+                document.getElementById(state.button).disabled = false;
+            } catch (error) {
+                console.warn('Unable to prepare unit palette:', state.kind, error);
+            }
+        }
+    }
+
+    function openUnitPalette(kind) {
+        const state = paletteStates[kind];
+        if (!state.ready) return;
+        const dialog = document.getElementById(state.dialog);
+        const snapshot = state.keys.map(key => userStorage.get(key));
+        const form = document.querySelector('#scriptSettings form');
+        const options = kind === 'pet' ? { levelLimit: 'experience', colorLimit: 'stones' }
+            : kind === 'titan' ? { levelLimit: 'experience', skinLimit: 'skins' }
+            : { levelLimit: 'experience', colorLimit: 'equipment', skinLimit: 'skins',
+                artifact0Limit: 'artifacts', artifact1Limit: 'artifacts', artifact2Limit: 'artifacts' };
+        for (const card of dialog.querySelectorAll('.interface-palette-item')) {
+            const id = Number(card.dataset.unitId);
+            const unit = state.collection[id];
+            if (unit) decorateUnitCard(card, unit);
+            for (const entry of card.querySelectorAll('.interface-palette-overlay-entry')) {
+                const option = options[entry.dataset.key];
+                if (!option) continue;
+                entry.hidden = !form.elements.namedItem(option).checked ||
+                    Boolean(unit && paletteParameterMaxed(unit, entry.dataset.key));
+            }
+        }
+        dialog.returnValue = 'cancel';
+        dialog.addEventListener('close', () => {
+            if (dialog.returnValue === 'go') return;
+            state.keys.forEach((key, index) => snapshot[index] === null ? userStorage.remove(key) : userStorage.set(key, snapshot[index]));
+            const controls = snapshot[1] === null ? {} : JSON.parse(snapshot[1]);
+            const order = snapshot[0] === null ? [...state.palette] : JSON.parse(snapshot[0]);
+            const grid = dialog.querySelector('.interface-palette-grid');
+            const cards = [...grid.querySelectorAll('.interface-palette-item')];
+            const available = cards.map(card => Number(card.dataset.unitId));
+            const restored = [...order.filter(id => available.includes(Number(id))), ...available.filter(id => !order.map(Number).includes(id))].map(Number);
+            state.palette.splice(0, state.palette.length, ...restored);
+            for (const id of restored) {
+                const card = cards.find(item => Number(item.dataset.unitId) === id);
+                if (!card) continue;
+                for (const entry of card.querySelectorAll('.interface-palette-overlay-entry')) {
+                    if (!['limit', 'color'].includes(entry.dataset.kind)) continue;
+                    const input = entry.querySelector('[data-control]');
+                    input.value = controls[id]?.[entry.dataset.key] ?? 0;
+                    if (entry.dataset.kind === 'color') {
+                        const color = theGame.lib?.enum?.heroColor?.[input.value]?.textColor;
+                        input.style.backgroundColor = /^0x[0-9a-f]{6}$/i.test(String(color)) ? `#${String(color).slice(2)}` : '';
+                    }
+                }
+                grid.append(card);
+            }
+        }, { once: true });
+        dialog.showModal();
+    }
+
+    function onHeroManualConfigure() { openUnitPalette('hero'); }
+    function onTitanManualConfigure() { openUnitPalette('titan'); }
+    function onPetManualConfigure() { openUnitPalette('pet'); }
     //#endregion
 
     //#region Template renderer
@@ -3065,6 +3879,15 @@
     //#region Template source
     const menuTemplate = `
 <style>
+    #interfaceMessageContent:not(:empty) { position: absolute; top: 0; left: 0; box-sizing: border-box; width: max-content; max-width: 100%; padding: 6px 10px; border-radius: 0 0 8px 8px; background: #352622; color: #f5f5f5; font: 16px/1.35 Arial, sans-serif; overflow-wrap: anywhere; white-space: pre-line; }
+    #interfaceSidebar .interface-palette-grid { display: grid; grid-template-columns: repeat(auto-fill, 96px); gap: 8px; padding: 10px; }
+    #interfaceSidebar .interface-palette-item { position: relative; width: 96px; height: 96px; }
+    #interfaceSidebar .interface-palette-priority { position: absolute; top: 0; left: 42%; color: #fff; background: #183d75; pointer-events: none; }
+    #interfaceSidebar .interface-palette-item img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: grab; }
+    #interfaceSidebar .interface-palette-loop { display: contents; }
+    #interfaceSidebar .interface-palette-overlay { opacity: 0; pointer-events: none; }
+    #interfaceSidebar .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay { opacity: 1; pointer-events: auto; }
+    #interfaceSidebar .interface-palette-overlay span, #interfaceSidebar .interface-palette-overlay input { width: 48px; min-height: 24px; color: #fff; background: #111cde; border: 1px solid #7284a0; text-align: center; }
     #interfaceSidebar .interface-menu-header { display: flex; align-items: center; gap: 12px; padding: 16px 20px; }
     #interfaceSidebar .interface-menu-brand { flex: 1; color: inherit; text-decoration: none; font-weight: 700; }
     #interfaceSidebar .interface-menu-version { display: block; font-size: 14px; font-weight: 400; opacity: .7; }
@@ -3088,38 +3911,70 @@
     #interfaceSidebar .interface-menu-version { display: inline; margin-left: 6px; }
     #interfaceSidebar.interface-section-open { width: min(560px, 90vw); }
     #interfaceSidebar [hidden], #interfaceLog[hidden] { display: none !important; }
-    #interfaceModal { width: min(560px, 90vw); max-height: 80vh; box-sizing: border-box; padding: 0; border: 1px solid #d9bd7b; border-radius: 8px; background: #fffad6; color: #47230e; font: 16px/1.5 "Noto Sans", sans-serif; }
-    #interfaceModal::backdrop { background: #0008; }
-    #interfaceModal .interface-modal-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #d9bd7b; }
-    #interfaceModal h2 { flex: 1; margin: 0; font-size: 18px; }
-    #interfaceModal button { flex: 0 0 42px; width: 42px; height: 42px; padding: 9px; border: 0; border-radius: 4px; color: white; cursor: pointer; }
-    #interfaceModal button[value="go"] { background: #28783c; }
-    #interfaceModal button[value="cancel"] { background: #a33333; }
-    #interfaceModal .interface-modal-body { overflow: auto; max-height: calc(80vh - 64px); padding: 12px; font-size: 16px; }
-    #interfaceModal .interface-modal-body:has(> [name="hero-xp"]:not([hidden])) { overflow: hidden; }
-    #interfaceModal [name="hero-xp"]:not([hidden]) { display: flex; flex-direction: column; max-height: calc(80vh - 88px); }
-    #interfaceModal [name="hero-xp"] .interface-palette-grid { min-height: 0; overflow-y: auto; }
-    #interfaceModal .interface-modal-body > [hidden] { display: none; }
-    #interfaceModal .interface-palette-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--interface-palette-size, 96px)); gap: 8px; padding: 10px; background: #172235; border: 1px solid #34455f; border-radius: 10px; }
-    #interfaceModal .interface-xp-reserve { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-    #interfaceModal .interface-xp-reserve input { width: 76px; font: inherit; }
-    #interfaceModal .interface-palette-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: grab; }
-    #interfaceModal .interface-palette-item { position: relative; box-sizing: border-box; width: var(--interface-palette-size, 96px); height: var(--interface-palette-size, 96px); overflow: hidden; background: #202d42; border: 1px solid #455873; border-radius: 8px; }
-    #interfaceModal .interface-palette-overlay { opacity: 0; pointer-events: none; }
-    #interfaceModal .interface-palette-item span, #interfaceModal .interface-palette-item input { box-sizing: border-box; min-height: 20px; font: 600 12px "Noto Sans", sans-serif; background: transparent; color: #fff; border: 1px solid transparent; border-radius: 5px; text-align: center; text-shadow: 0 1px 3px #000, 0 0 3px #000; }
-    #interfaceModal .interface-palette-item span { min-width: 24px; padding: 1px 3px; }
-    #interfaceModal .interface-palette-item input[type="number"] { width: 48px; padding: 2px; }
-    #interfaceModal .interface-palette-item input:focus { outline: 2px solid #e4b85c; outline-offset: -2px; }
-    #interfaceModal .interface-palette-overlay-entry { display: contents; }
-    #interfaceModal .interface-palette-overlay-entry[data-kind="skill"] { display: flex; align-items: center; height: 20px; border: 1px solid transparent; border-radius: 5px; }
-    #interfaceModal .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; min-width: 58px; padding: 0 3px; border: 0; background: transparent; text-align: right; }
-    #interfaceModal .interface-palette-overlay-entry[data-kind="skill"] input { margin: 0 3px; }
-    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay { opacity: 1; pointer-events: auto; }
-    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay span,
-    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay input[type="number"] { min-height: 24px; font-size: 15px; background: #111c2ded; border-color: #7284a0; }
-    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] { height: 23px; background: #111c2ded; border-color: #7284a0; }
-    #interfaceModal .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; background: transparent; border: 0; }
-    #interfaceModal .interface-palette-loop { display: contents; }
+    :is(#interfaceModal,.interface-unit-modal) { width: min(560px, 90vw); max-height: 80vh; box-sizing: border-box; padding: 0; border: 1px solid #d9bd7b; border-radius: 8px; background: #fffad6; color: #47230e; font: 16px/1.5 "Noto Sans", sans-serif; }
+    :is(#interfaceModal,.interface-unit-modal)::backdrop { background: #0008; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-modal-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #d9bd7b; }
+    :is(#interfaceModal,.interface-unit-modal) h2 { flex: 1; margin: 0; font-size: 18px; }
+    :is(#interfaceModal,.interface-unit-modal) button { flex: 0 0 42px; width: 42px; height: 42px; padding: 9px; border: 0; border-radius: 4px; color: white; cursor: pointer; }
+    :is(#interfaceModal,.interface-unit-modal) button[value="go"] { background: #28783c; }
+    :is(#interfaceModal,.interface-unit-modal) button[value="cancel"] { background: #a33333; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-modal-body { overflow: auto; max-height: calc(80vh - 64px); padding: 12px; font-size: 16px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-modal-body:has(> [name="hero-xp"]:not([hidden])) { overflow: hidden; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-xp"]:not([hidden]) { display: flex; flex-direction: column; max-height: calc(80vh - 88px); }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-xp"] .interface-palette-grid { min-height: 0; overflow-y: auto; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-modal-body > [hidden] { display: none; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-grid { display: grid; grid-template-columns: repeat(auto-fill, var(--interface-palette-size, 96px)); gap: 8px; padding: 10px; background: #172235; border: 1px solid #34455f; border-radius: 10px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-xp-reserve { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-xp-reserve input { width: 76px; font: inherit; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: grab; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item { position: relative; box-sizing: border-box; width: var(--interface-palette-size, 96px); height: var(--interface-palette-size, 96px); overflow: hidden; background: #202d42; border: 1px solid #455873; border-radius: 8px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-priority { position: absolute; top: 0; left: 42%; color: #fff; background: #183d75; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay { opacity: 0; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item span, :is(#interfaceModal,.interface-unit-modal) .interface-palette-item input { box-sizing: border-box; min-height: 20px; font: 600 12px "Noto Sans", sans-serif; background: transparent; color: #fff; border: 1px solid transparent; border-radius: 5px; text-align: center; text-shadow: 0 1px 3px #000, 0 0 3px #000; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item span { min-width: 24px; padding: 1px 3px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay-entry[data-key="star"] span { font-size: 11px; letter-spacing: -1px; white-space: nowrap; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item input[type="number"] { width: 48px; padding: 2px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item input:focus { outline: 2px solid #e4b85c; outline-offset: -2px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay-entry { display: contents; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay-entry[hidden] { display: none; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay-entry[data-kind="skill"] { display: flex; align-items: center; height: 20px; border: 1px solid transparent; border-radius: 5px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; min-width: 58px; padding: 0 3px; border: 0; background: transparent; text-align: right; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-overlay-entry[data-kind="skill"] input { margin: 0 3px; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay { opacity: 1; pointer-events: auto; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay span,
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay input[type="number"] { min-height: 24px; font-size: 15px; background: #111c2ded; border-color: #7284a0; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] { height: 23px; background: #111c2ded; border-color: #7284a0; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="skill"] span { min-height: 0; background: transparent; border: 0; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-palette-loop { display: contents; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-overlay { opacity: 1; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-overlay-entry[data-kind="property"] span { display: block; min-width: 25px; padding: 1px 3px; background: #111c32dc; border-color: #7284a0; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-overlay-entry[data-key="star"] span { color: #ffd45a; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-overlay-entry[data-key="star"] span { font-size: 11px; letter-spacing: -1px; white-space: nowrap; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-overlay-entry[data-kind="limit"] input { box-sizing: border-box; width: 29px; min-height: 23px; padding: 0; opacity: 0; pointer-events: none; background: #111c32ed; border-color: #7284a0; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="limit"] input { opacity: 1; pointer-events: auto; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-overlay-entry[data-kind="color"] select { box-sizing: border-box; width: 45px; min-height: 23px; border: 1px solid #7284a0; border-radius: 5px; color: white; background-color: #111c32; opacity: 0; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="color"] select { opacity: 1; pointer-events: auto; }
+    :is(#interfaceModal,.interface-unit-modal) [name="pet-upgrade"] .interface-palette-priority { top: 42%; left: 0; min-width: 18px; background: #183d75; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-overlay { opacity: 1; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-overlay-entry[data-kind="property"] span { display: block; padding: 1px 3px; background: #111c32dc; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-overlay-entry[data-kind="limit"] input { width: 34px; opacity: 0; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-overlay-entry[data-kind="limit"] { display: flex; align-items: center; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-overlay-entry[data-kind="limit"]::before { content: attr(data-label); display: none; color: white; background: #111c32ed; font-size: 10px; line-height: 23px; padding: 0 3px; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="limit"]::before { display: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry[data-kind="limit"] input { opacity: 1; pointer-events: auto; }
+    :is(#interfaceModal,.interface-unit-modal) [name="titan-upgrade"] .interface-palette-priority { top: 42%; left: 0; min-width: 18px; background: #183d75; }
+    :is(#interfaceModal,.interface-unit-modal):has(:is([name="hero-upgrade"],[name="titan-upgrade"],[name="pet-upgrade"]):not([hidden])) { width: 580px; max-width: 90vw; overflow: hidden; }
+    :is(#interfaceModal,.interface-unit-modal) .interface-modal-body:has(> :is([name="hero-upgrade"],[name="titan-upgrade"],[name="pet-upgrade"]):not([hidden])) { overflow: hidden; }
+    :is(#interfaceModal,.interface-unit-modal) :is([name="hero-upgrade"],[name="titan-upgrade"],[name="pet-upgrade"]):not([hidden]) { display: flex; flex-direction: column; max-height: calc(80vh - 105px); }
+    :is(#interfaceModal,.interface-unit-modal) :is([name="hero-upgrade"],[name="titan-upgrade"],[name="pet-upgrade"]) .interface-palette-grid { min-height: 0; overflow-y: auto; --interface-palette-size: 96px; grid-auto-rows: var(--interface-palette-size); align-content: start; justify-content: center; }
+    :is(#interfaceModal,.interface-unit-modal) :is([name="hero-upgrade"],[name="titan-upgrade"],[name="pet-upgrade"]) .interface-palette-item { border: 2px solid var(--unit-rank-color, #7284a0); border-radius: 8px; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-overlay { opacity: 1; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-overlay-entry[data-kind="property"] span { display: block; padding: 1px 3px; background: #111c32dc; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-overlay-entry:is([data-kind="limit"], [data-kind="color"]) [data-control] { width: 34px; opacity: 0; pointer-events: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-overlay-entry:is([data-kind="limit"], [data-kind="color"])::before { content: attr(data-label); display: none; color: white; background: #111c32ed; font-size: 10px; line-height: 23px; padding: 0 3px; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry:is([data-kind="limit"], [data-kind="color"])::before { display: none; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-item:is(:hover, :focus-within) .interface-palette-overlay-entry:is([data-kind="limit"], [data-kind="color"]) [data-control] { opacity: 1; pointer-events: auto; }
+    :is(#interfaceModal,.interface-unit-modal) [name="hero-upgrade"] .interface-palette-priority { top: 42%; left: 0; min-width: 18px; background: #183d75; }
     .interface-panel { flex: 1; min-height: 0; }
     .interface-panel form { display: flex; flex-direction: column; height: 100%; }
     .interface-panel .interface-panel-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #d9bd7b; }
@@ -3127,6 +3982,8 @@
     .interface-panel .interface-log-save, .interface-panel .interface-header-add { flex: 0 0 38px; }
     .interface-panel .interface-confirm, .interface-panel .interface-cancel { border: 0; border-radius: 4px; padding: 6px 12px; color: white; font-size: 20px; cursor: pointer; }
     .interface-panel .interface-confirm { background: #28783c; }
+    .interface-panel .interface-action { border: 0; border-radius: 4px; padding: 8px 14px; background: #28783c; color: white; font: inherit; cursor: pointer; }
+    .interface-panel .interface-action:disabled { opacity: .5; cursor: default; }
     .interface-panel .interface-cancel { background: #a33333; }
     .interface-panel .interface-panel-body { overflow-y: auto; min-height: 0; padding: 10px 12px; }
     .interface-panel .interface-panel-body.interface-fixed-settings { display: flex; flex: 1; flex-direction: column; overflow: hidden; }
@@ -3295,6 +4152,7 @@
                 </div>
                 <div class="interface-panel-body">
                     <label class="interface-setting"><input type="checkbox" name="valkyriesBlessing" checked="{{ userStorage.settingsGet('valkyriesBlessing') === true }}">{{ I18N('VALKYRIES_BLESSING') }}</label>
+                    <label class="interface-setting"><input type="checkbox" name="hideDonationOffers" checked="{{ userStorage.settingsGet('hideDonationOffers') === true }}">{{ I18N('DISABLE_DONAT') }}</label>
                     <label class="interface-setting"><input type="number" name="messageTTL" min="0" value="{{ userStorage.settingsGet('messageTTL') ?? 0 }}">{{ I18N('MESSAGE_TTL') }}</label>
                     <label class="interface-setting"><input type="number" name="messageLimit" min="1" value="{{ userStorage.settingsGet('messageLimit') ?? 20 }}">{{ I18N('MESSAGE_LIMIT') }}</label>
                     <label class="interface-setting"><input type="checkbox" name="executionLogAutoExport" checked="{{ userStorage.settingsGet('executionLogAutoExport') === true }}">{{ I18N('EXECUTION_LOG_AUTO_EXPORT') }}</label>
@@ -3315,7 +4173,7 @@
                     <label class="interface-setting"><input type="number" name="rebootCountdown" min="0" step="1" value="{{ userStorage.settingsGet('rebootCountdown') }}" onchange="{{ onRestartSettingChange }}">{{ I18N('REBOOT_COUNTDOWN') }}</label>
                     <label class="interface-setting"><input type="number" name="sessionReloadHours" min="1" max="5" step="1" value="{{ userStorage.settingsGet('sessionReloadHours') }}" onchange="{{ onRestartSettingChange }}">{{ I18N('SCRIPT_OPTION_SESSIONRELOADHOURS') }}</label>
                     <label class="interface-setting"><input type="checkbox" name="restartOnGameModal" checked="{{ userStorage.settingsGet('restartOnGameModal') === true }}" onchange="{{ onRestartSettingChange }}">{{ I18N('RESTART_ON_GAME_MODAL') }}</label>
-                    <div class="interface-scroll-area"><ul id="restartPageTree" class="interface-script-picker" forEach="node of userStorage.restartTree" template="restartPageNode(node)"></ul></div>
+                    <div class="interface-scroll-area"><ul id="restartPageTree" class="interface-script-picker" forEach="node of sortedRestartScripts()" template="restartPageNode(node)"></ul></div>
                 </div>
             </form>
         </section>
@@ -3376,12 +4234,17 @@
         </div>
         <div class="interface-panel-body">
         <div id="scriptSettingsFields" forEach="entry of scriptSettings.entries">
-            <label class="interface-setting" switch="input">
+            <label class="interface-setting" switch="input,select">
                 <input case="entry.type === 'boolean'" type="checkbox" name="{{ entry.name }}" checked="{{ entry.value }}">
-                <input case="entry.type !== 'boolean'" type="{{ entry.type === 'number' ? 'number' : 'text' }}" name="{{ entry.name }}" min="{{ entry.min }}" step="1" value="{{ entry.type === 'object' ? JSON.stringify(entry.value) : entry.value }}">
+                <input case="entry.type !== 'boolean' && entry.type !== 'petOrder' && entry.type !== 'soulMode'" type="{{ entry.type === 'number' ? 'number' : 'text' }}" name="{{ entry.name }}" min="{{ entry.min }}" step="1" value="{{ entry.type === 'object' ? JSON.stringify(entry.value) : entry.value }}">
+                <select case="entry.type === 'petOrder'" name="{{ entry.name }}" value="{{ entry.value }}"><option value="leader">{{ I18N('SCRIPT_PET_LEADER') }}</option><option value="balance">{{ I18N('SCRIPT_PET_BALANCE') }}</option><option value="manual">{{ I18N('SCRIPT_PET_MANUAL_MODE') }}</option></select>
+                <select case="entry.type === 'soulMode'" name="{{ entry.name }}" value="{{ entry.value }}"><option value="all">{{ I18N('SCRIPT_SOUL_MODE_ALL') }}</option><option value="max">{{ I18N('SCRIPT_SOUL_MODE_MAX') }}</option><option value="evolution">{{ I18N('SCRIPT_SOUL_MODE_EVOLUTION') }}</option><option value="none">{{ I18N('SCRIPT_SOUL_MODE_NONE') }}</option></select>
                 <span>{{ I18N(entry.label) }}</span>
             </label>
         </div>
+        <button id="heroManualButton" class="interface-action" type="button" hidden onclick="{{ onHeroManualConfigure }}">{{ I18N('SCRIPT_HERO_MANUAL') }}</button>
+        <button id="petManualButton" class="interface-action" type="button" hidden onclick="{{ onPetManualConfigure }}">{{ I18N('SCRIPT_PET_MANUAL') }}</button>
+        <button id="titanManualButton" class="interface-action" type="button" hidden onclick="{{ onTitanManualConfigure }}">{{ I18N('SCRIPT_TITAN_MANUAL') }}</button>
         <div id="inventoryChoiceSettings" hidden></div>
         </div>
     </form>
@@ -3395,12 +4258,23 @@
         <button type="submit" value="cancel" title="{{ I18N('MENU_CLOSE') }}" aria-label="{{ I18N('MENU_CLOSE') }}">&#10005;</button>
     </form>
     <div class="interface-modal-body">
-        <div name="hero-upgrade" hidden>{{ I18N('SCRIPT_UPGRADE_NEEDS_QUEUE') }}</div>
         <div name="hero-skills" class="interface-palette-grid" hidden></div>
         <div name="hero-titan-gift" class="interface-palette-grid" hidden></div>
         <div name="hero-xp" hidden><label class="interface-xp-reserve"><input type="number" min="0" step="1"><span>{{ I18N('SCRIPT_OPTION_RESERVEPOTIONS') }}</span></label><div class="interface-palette-grid"></div></div>
         <div name="rebooting" hidden><p>{{ I18N('REBOOT_CONFIRM_MESSAGE') }}</p><span></span></div>
     </div>
+</dialog>
+<dialog id="heroPaletteDialog" class="interface-unit-modal">
+    <form method="dialog" class="interface-modal-header"><h2>{{ I18N('SCRIPT_HERO_MANUAL') }}</h2><button type="submit" value="go" title="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button><button type="submit" value="cancel" title="{{ I18N('MENU_CLOSE') }}">&#10005;</button></form>
+    <div class="interface-modal-body"><div name="hero-upgrade"><div class="interface-palette-grid"></div></div></div>
+</dialog>
+<dialog id="petPaletteDialog" class="interface-unit-modal">
+    <form method="dialog" class="interface-modal-header"><h2>{{ I18N('SCRIPT_PET_MANUAL') }}</h2><button type="submit" value="go" title="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button><button type="submit" value="cancel" title="{{ I18N('MENU_CLOSE') }}">&#10005;</button></form>
+    <div class="interface-modal-body"><div name="pet-upgrade"><div class="interface-palette-grid"></div></div></div>
+</dialog>
+<dialog id="titanPaletteDialog" class="interface-unit-modal">
+    <form method="dialog" class="interface-modal-header"><h2>{{ I18N('SCRIPT_TITAN_MANUAL') }}</h2><button type="submit" value="go" title="{{ I18N('SCRIPT_SAVE') }}">&#10003;</button><button type="submit" value="cancel" title="{{ I18N('MENU_CLOSE') }}">&#10005;</button></form>
+    <div class="interface-modal-body"><div name="titan-upgrade"><div class="interface-palette-grid"></div></div></div>
 </dialog>
 <aside id="interfaceLog" hidden aria-label="{{ I18N('MESSAGE_LOG') }}" aria-live="polite"></aside>
 
@@ -3412,7 +4286,7 @@
     while (!(logo = document.querySelector('.layout-header__logo-hw')) || !(sidebar = document.querySelector('.sidebar')))
         await new Promise(resolve => setTimeout(resolve, 100));
     logo.afterTemplate(`
-        <div id="interfaceMessage" style="flex: 1; height: 0; min-width: 0; position: relative; z-index: 100; overflow: visible; cursor: pointer; color: #f5f5f5; text-shadow: 0 1px 2px #000; overflow-wrap: anywhere"></div>
+        <div id="interfaceMessage" style="flex: 1; height: 0; min-width: 0; position: relative; z-index: 100; overflow: visible; cursor: pointer"><div id="interfaceMessageContent"></div></div>
         <nav class="layout-nav" id="interfaceNav">
             <ul class="user-control-list"><li class="user-control-list-item">
                 <button type="button" class="user-control-lang-button" onclick="{{ onInterfaceToggle }}">
@@ -3421,6 +4295,7 @@
             </li></ul>
         </nav>`, (code, callback) => eval(code));
     sidebar.afterTemplate(menuTemplate, (code, callback) => eval(code));
+    palettePreparationTask = new Task().callFunction(prepareUnitPalettes).repeatWhile(() => Object.values(paletteStates).some(state => !state.ready), 2000).start();
     document.addEventListener('dragend', () => { clearTreeDropPreview(); treeDrag = null; });
     document.getElementById('interfaceSidebar').addEventListener('dragleave', event => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) clearTreeDropPreview();
@@ -3428,7 +4303,7 @@
     document.addEventListener('dragover', event => {
         if (treeDrag && !document.getElementById('interfaceSidebar').contains(event.target)) clearTreeDropPreview();
     }, true);
-    currentLog = new MessageLog(document.getElementById('interfaceMessage'), 0, { overwrite: false });
+    currentLog = new MessageLog(document.getElementById('interfaceMessageContent'), 0, { overwrite: false });
     currentLog.setLimit(userStorage.settingsGet('messageLimit') ?? 20);
     document.getElementById('interfaceMessage').addEventListener('click', () => currentLog.clear());
     messageLog = new MessageLog(document.getElementById('interfaceLog'), userStorage.settingsGet('messageTTL') ?? 0);

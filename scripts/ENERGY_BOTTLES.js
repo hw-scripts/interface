@@ -1,5 +1,5 @@
 async ({ limit, report, token, changed }) => {
-    const max = Number(limit);
+    const max = Number(limit ?? 0);
     if (!Number.isSafeInteger(max) || max < 0) throw new Error('SCRIPT_RESOURCE_INVALID_LIMIT');
     const inventory = await gameApi.call('inventoryGet');
     const available = Number(inventory?.consumable?.[17] ?? 0);

@@ -1,16 +1,64 @@
 {
-    "RESTART_ON_GAME_MODAL": {"en": "Restart when the game requests a refresh", "uk": "Перезапускати, коли гра просить оновити сторінку", "ru": "Перезапускать, когда игра просит обновить страницу"},
-    "RESTART_REASON_GAME_MODAL": {"en": "Game requested a refresh", "uk": "Гра попросила оновити сторінку", "ru": "Игра попросила обновить страницу"},
-    "EXECUTION_LOG_GAME_DAY": { "en": "Game day", "uk": "Ігрова доба", "ru": "Игровые сутки" },
-    "EXECUTION_LOG_FIRST_ACTION": { "en": "First action", "uk": "Перша дія", "ru": "Первое действие" },
-    "EXECUTION_LOG_LAST_ACTION": { "en": "Last action", "uk": "Остання дія", "ru": "Последнее действие" },
-    "EXECUTION_LOG_COUNT": { "en": "Executions", "uk": "Кількість виконань", "ru": "Количество выполнений" },
-    "EXECUTION_LOG_ACCUMULATED": { "en": "Accumulated", "uk": "Накопичено", "ru": "Накоплено" },
-    "EXECUTION_LOG_AUTO_EXPORT": { "en": "Automatically save the oldest log when storage is full", "uk": "Автоматично зберігати найстаріший журнал, якщо бракує місця", "ru": "Автоматически сохранять старейший журнал, если не хватает места" },
-    "EXECUTION_BLOCK_STARTED": { "en": "Started", "uk": "Запущено", "ru": "Запущено" },
-    "RESTART_REASON_TIMER": { "en": "Session timer", "uk": "Таймер сеансу", "ru": "Таймер сеанса" },
-    "RESTART_REASON_MANUAL": { "en": "Manual restart", "uk": "Ручний перезапуск", "ru": "Ручной перезапуск" },
-    "RESTART_REASON_CHANGES": { "en": "Changes after sequence", "uk": "Зміни після послідовності", "ru": "Изменения после последовательности" },
+    "RESTART_ON_GAME_MODAL":  {
+                                  "en":  "Restart when the game requests a refresh",
+                                  "uk":  "Перезапускати, коли гра просить оновити сторінку",
+                                  "ru":  "Перезапускать, когда игра просит обновить страницу"
+                              },
+    "RESTART_REASON_GAME_MODAL":  {
+                                      "en":  "Game requested a refresh",
+                                      "uk":  "Гра попросила оновити сторінку",
+                                      "ru":  "Игра попросила обновить страницу"
+                                  },
+    "EXECUTION_LOG_GAME_DAY":  {
+                                   "en":  "Game day",
+                                   "uk":  "Ігрова доба",
+                                   "ru":  "Игровые сутки"
+                               },
+    "EXECUTION_LOG_FIRST_ACTION":  {
+                                       "en":  "First action",
+                                       "uk":  "Перша дія",
+                                       "ru":  "Первое действие"
+                                   },
+    "EXECUTION_LOG_LAST_ACTION":  {
+                                      "en":  "Last action",
+                                      "uk":  "Остання дія",
+                                      "ru":  "Последнее действие"
+                                  },
+    "EXECUTION_LOG_COUNT":  {
+                                "en":  "Executions",
+                                "uk":  "Кількість виконань",
+                                "ru":  "Количество выполнений"
+                            },
+    "EXECUTION_LOG_ACCUMULATED":  {
+                                      "en":  "Accumulated",
+                                      "uk":  "Накопичено",
+                                      "ru":  "Накоплено"
+                                  },
+    "EXECUTION_LOG_AUTO_EXPORT":  {
+                                      "en":  "Automatically save the oldest log when storage is full",
+                                      "uk":  "Автоматично зберігати найстаріший журнал, якщо бракує місця",
+                                      "ru":  "Автоматически сохранять старейший журнал, если не хватает места"
+                                  },
+    "EXECUTION_BLOCK_STARTED":  {
+                                    "en":  "Started",
+                                    "uk":  "Запущено",
+                                    "ru":  "Запущено"
+                                },
+    "RESTART_REASON_TIMER":  {
+                                 "en":  "Session timer",
+                                 "uk":  "Таймер сеансу",
+                                 "ru":  "Таймер сеанса"
+                             },
+    "RESTART_REASON_MANUAL":  {
+                                  "en":  "Manual restart",
+                                  "uk":  "Ручний перезапуск",
+                                  "ru":  "Ручной перезапуск"
+                              },
+    "RESTART_REASON_CHANGES":  {
+                                   "en":  "Changes after sequence",
+                                   "uk":  "Зміни після послідовності",
+                                   "ru":  "Изменения после последовательности"
+                               },
     "SCRIPT_INCOMPLETE":  {
                               "en":  "Not ready",
                               "uk":  "Не готово",
@@ -526,6 +574,23 @@
                                          "uk":  "Скриню артефактів пропущено: немає ключа",
                                          "ru":  "Сундук артефактов пропущен: нет ключа"
                                      },
+    "NAV_REWARDS": {"en":"Rewards","uk":"Нагороди","ru":"Награды"},
+    "SCRIPT_OPTION_SENDGUILDGIFTS": {"en":"Send daily guild gifts","uk":"Відправляти щоденні подарунки гільдії","ru":"Отправлять ежедневные подарки гильдии"},
+    "SCRIPT_OPTION_COLLECTSHOWCASES": {"en":"Collect free showcase rewards","uk":"Збирати безкоштовні нагороди вітрин","ru":"Собирать бесплатные награды витрин"},
+    "SCRIPT_OPTION_COLLECTCOMMUNITY": {"en":"Claim Community gifts","uk":"Отримувати подарунки Community","ru":"Получать подарки Community"},
+    "SCRIPT_OPTION_COLLECTNEWYEAR": {"en":"Open New Year gifts","uk":"Відкривати новорічні подарунки","ru":"Открывать новогодние подарки"},
+    "SCRIPT_OPTION_COLLECTSUBSCRIPTION": {"en":"Claim the subscription gift","uk":"Отримувати подарунок підписки","ru":"Получать подарок подписки"},
+    "SCRIPT_OPTION_COLLECTZEPPELIN": {"en":"Claim the airship gift","uk":"Отримувати подарунок дирижабля","ru":"Получать подарок дирижабля"},
+    "SCRIPT_OPTION_COLLECTGRANDCOINS": {"en":"Collect Grand Arena coins","uk":"Збирати монети Гранд-арени","ru":"Собирать монеты Гранд-арены"},
+    "SCRIPT_OPTION_COLLECTTITANARENA": {"en":"Collect daily tournament rewards","uk":"Збирати щоденні нагороди турніру","ru":"Собирать ежедневные награды турнира"},
+    "SCRIPT_OPTION_COLLECTHALLOFFAME": {"en":"Collect Hall of Fame rewards","uk":"Збирати нагороди Зали слави","ru":"Собирать награды Зала славы"},
+    "SCRIPT_OPTION_RUNRAIDS": {"en":"Run tournament raids","uk":"Проходити рейди турніру","ru":"Проходить рейды турнира"},
+    "SCRIPT_OPTION_COLLECTATRIUMREFILL": {"en":"Claim the free Soul Atrium refill","uk":"Отримувати безкоштовне поповнення Атріуму душ","ru":"Получать бесплатное пополнение Атриума душ"},
+    "SCRIPT_OPTION_COLLECTATRIUMREWARDS": {"en":"Collect Soul Atrium summon rewards","uk":"Збирати нагороди за призови в Атріумі душ","ru":"Собирать награды за призывы в Атриуме душ"},
+    "SCRIPT_OPTION_COLLECTOFFERGIFTS": {"en":"Claim free offer gifts","uk":"Отримувати безкоштовні подарунки пропозицій","ru":"Получать бесплатные подарки предложений"},
+    "SCRIPT_OPTION_COLLECTSTAGES": {"en":"Collect free offer stages","uk":"Збирати безкоштовні етапи пропозицій","ru":"Собирать бесплатные этапы предложений"},
+    "SCRIPT_OPTION_COLLECTBATTLEPASS": {"en":"Collect Battle Pass rewards","uk":"Збирати нагороди бойових перепусток","ru":"Собирать награды боевых пропусков"},
+    "SCRIPT_OPTION_COLLECTPOWERTOURNAMENT": {"en":"Collect Tournament of Power rewards","uk":"Збирати нагороди турніру сили","ru":"Собирать награды турнира силы"},
     "NAV_QUEST_REWARDS":  {
                               "en":  "Collect quest rewards",
                               "uk":  "Збір нагород завдань",
@@ -3302,9 +3367,9 @@
                                  "ru":  "Этот раздел пока не настроен."
                              },
     "NAV_HERO_UPGRADE":  {
-                             "en":  "Hero upgrades",
-                             "uk":  "Прокачка",
-                             "ru":  "Прокачка"
+                             "en":  "Upgrade heroes",
+                             "uk":  "Прокачування героїв",
+                             "ru":  "Прокачка героев"
                          },
     "SCRIPT_OPTION_ENERGYBUDGET":  {
                                        "en":  "Energy budget per run (0: no spending)",
@@ -3417,9 +3482,9 @@
                                              "ru":  "Не удалось подтвердить отмену боя"
                                          },
     "SCRIPT_ASGARD_CANCELLED":  {
-                                    "en":  "Asgard node cancelled",
-                                    "uk":  "Бій з міньйонами скасовано",
-                                    "ru":  "Бой с миньонами отменён"
+                                    "en":  "Asgard battle cancelled, node",
+                                    "uk":  "Бій з міньйонами скасовано, вузол",
+                                    "ru":  "Бой с миньонами отменён, узел"
                                 },
     "SCRIPT_ASGARD_NODE_DONE":  {
                                     "en":  "Asgard node completed",
@@ -3961,79 +4026,314 @@
                                    "uk":  "Кількість персонажів",
                                    "ru":  "Количество персонажей"
                                },
-    "NAV_EPIC_BRAWL": {
-        "en": "Cosmic Battle",
-        "uk": "Всесвітня битва",
-        "ru": "Вселенская битва"
-    },
-    "NAV_DAILY_QUESTS": {
-        "en": "Quests",
-        "uk": "Квести",
-        "ru": "Квесты"
-    },
-    "NAV_BUY_OUTLAND": {
-        "en": "Buy Outland",
-        "uk": "Купити Запреділ",
-        "ru": "Купить Запределье"
-    },
-    "NAV_SEERGAME": {
-        "en": "Seer Game",
-        "uk": "Гра Провидиці",
-        "ru": "Игра Провидицы"
-    },
-    "NAV_CLAN_STAT": {
-        "en": "Clan statistics",
-        "uk": "Статистика клану",
-        "ru": "Клановая статистика"
-    },
-    "NAV_CHANGE_MAP": {
-        "en": "Island map",
-        "uk": "Карта острова",
-        "ru": "Карта острова"
-    },
-    "NAV_OASLO_TOOL": {
-        "en": "Upgrading heroes in idle mode",
-        "uk": "Покращення героїв у режимі очікування",
-        "ru": "Улучшение героев в режиме ожидания"
-    },
-    "NAV_ARCHDEMON": {
-        "en": "Archdemon",
-        "uk": "Архідемон",
-        "ru": "Архидемон"
-    },
-    "NAV_FURNACE_OF_SOULS": {
-        "en": "Crucible",
-        "uk": "Горнило",
-        "ru": "Горнило"
-    },
-    "NAV_PUMPKINS": {
-        "en": "Pumpkins!",
-        "uk": "Гарбузи!",
-        "ru": "Тыквы!"
-    },
-    "NAV_TIDY_INVENTORY": {
-        "en": "Tidy Inventory",
-        "uk": "Прибрати инвентар",
-        "ru": "Прибрать инвентарь"
-    },
-    "REQUEST_CAPTURE_ENABLED": {
-        "en": "Record game requests",
-        "uk": "Записувати ігрові запити",
-        "ru": "Записывать игровые запросы"
-    },
-    "REQUEST_CAPTURE_METHODS": {
-        "en": "Methods (comma separated; empty means all)",
-        "uk": "Методи (через кому; порожньо — усі)",
-        "ru": "Методы (через запятую; пусто — все)"
-    },
-    "REQUEST_CAPTURE_SAVE": {
-        "en": "Export requests",
-        "uk": "Зберегти запити",
-        "ru": "Сохранить запросы"
-    },
-    "REQUEST_CAPTURE_CLEAR": {
-        "en": "Clear requests",
-        "uk": "Очистити запити",
-        "ru": "Очистить запросы"
-    }
+    "NAV_EPIC_BRAWL":  {
+                           "en":  "Cosmic Battle",
+                           "uk":  "Всесвітня битва",
+                           "ru":  "Вселенская битва"
+                       },
+    "NAV_DAILY_QUESTS":  {
+                             "en":  "Quests",
+                             "uk":  "Квести",
+                             "ru":  "Квесты"
+                         },
+    "NAV_BUY_OUTLAND":  {
+                            "en":  "Buy Outland",
+                            "uk":  "Купити Запреділ",
+                            "ru":  "Купить Запределье"
+                        },
+    "NAV_SEERGAME":  {
+                         "en":  "Seer Game",
+                         "uk":  "Гра Провидиці",
+                         "ru":  "Игра Провидицы"
+                     },
+    "NAV_CLAN_STAT":  {
+                          "en":  "Clan statistics",
+                          "uk":  "Статистика клану",
+                          "ru":  "Клановая статистика"
+                      },
+    "NAV_CHANGE_MAP":  {
+                           "en":  "Island map",
+                           "uk":  "Карта острова",
+                           "ru":  "Карта острова"
+                       },
+    "NAV_OASLO_TOOL":  {
+                           "en":  "Upgrading heroes in idle mode",
+                           "uk":  "Покращення героїв у режимі очікування",
+                           "ru":  "Улучшение героев в режиме ожидания"
+                       },
+    "NAV_ARCHDEMON":  {
+                          "en":  "Archdemon",
+                          "uk":  "Архідемон",
+                          "ru":  "Архидемон"
+                      },
+    "NAV_FURNACE_OF_SOULS":  {
+                                 "en":  "Crucible",
+                                 "uk":  "Горнило",
+                                 "ru":  "Горнило"
+                             },
+    "NAV_PUMPKINS":  {
+                         "en":  "Pumpkins!",
+                         "uk":  "Гарбузи!",
+                         "ru":  "Тыквы!"
+                     },
+    "NAV_TIDY_INVENTORY":  {
+                               "en":  "Tidy Inventory",
+                               "uk":  "Прибрати инвентар",
+                               "ru":  "Прибрать инвентарь"
+                           },
+    "REQUEST_CAPTURE_ENABLED":  {
+                                    "en":  "Record game requests",
+                                    "uk":  "Записувати ігрові запити",
+                                    "ru":  "Записывать игровые запросы"
+                                },
+    "REQUEST_CAPTURE_METHODS":  {
+                                    "en":  "Methods (comma separated; empty means all)",
+                                    "uk":  "Методи (через кому; порожньо — усі)",
+                                    "ru":  "Методы (через запятую; пусто — все)"
+                                },
+    "REQUEST_CAPTURE_SAVE":  {
+                                 "en":  "Export requests",
+                                 "uk":  "Зберегти запити",
+                                 "ru":  "Сохранить запросы"
+                             },
+    "REQUEST_CAPTURE_CLEAR":  {
+                                  "en":  "Clear requests",
+                                  "uk":  "Очистити запити",
+                                  "ru":  "Очистить запросы"
+                              },
+    "SCRIPT_TITAN_ARENA_MANUAL_FINISH":  {
+                                             "en":  "Finish the remaining tournament battles manually",
+                                             "uk":  "Завершіть решту боїв турніру вручну",
+                                             "ru":  "Завершите оставшиеся бои турнира вручную"
+                                         },
+    "NAV_UPGRADE_PET":  {
+                            "en":  "Upgrade pets",
+                            "uk":  "Прокачування петів",
+                            "ru":  "Прокачка питомцев"
+                        },
+    "SCRIPT_OPTION_OPENEGGS":  {
+                                   "en":  "Open pet eggs",
+                                   "uk":  "Відкривати яйця петів",
+                                   "ru":  "Открывать яйца питомцев"
+                               },
+    "SCRIPT_OPTION_EXPERIENCE":  {
+                                     "en":  "Upgrade experience",
+                                     "uk":  "Прокачувати рівень",
+                                     "ru":  "Повышать уровень"
+                                 },
+    "SCRIPT_OPTION_STONES":  {
+                                 "en":  "Upgrade stones and rank",
+                                 "uk":  "Прокачувати камені та ранг",
+                                 "ru":  "Улучшать камни и ранг"
+                             },
+    "SCRIPT_OPTION_LEADERFIRST":  {
+                                      "en":  "Upgrade order",
+                                      "uk":  "Порядок прокачування",
+                                      "ru":  "Порядок прокачки"
+                                  },
+    "SCRIPT_OPTION_DEPTH":  {
+                                "en":  "Top pets to process (0 = all)",
+                                "uk":  "Кількість верхніх петів (0 = усі)",
+                                "ru":  "Количество верхних питомцев (0 = все)"
+                            },
+    "SCRIPT_PET_BALANCE":  {
+                               "en":  "Balance levels",
+                               "uk":  "Вирівнювати рівні",
+                               "ru":  "Выравнивать уровни"
+                           },
+    "SCRIPT_PET_LEADER":  {
+                              "en":  "Upgrade leaders",
+                              "uk":  "Качати лідерів",
+                              "ru":  "Качать лидеров"
+                          },
+    "SCRIPT_PET_MANUAL_MODE":  {
+                                   "en":  "Off",
+                                   "uk":  "Вимкнено",
+                                   "ru":  "Выключено"
+                               },
+    "SCRIPT_PET_MANUAL":  {
+                              "en":  "Set manually",
+                              "uk":  "Задати вручну",
+                              "ru":  "Задать вручную"
+                          },
+    "NAV_UPGRADE_TITAN":  {
+                              "en":  "Upgrade titans",
+                              "uk":  "Прокачування титанів",
+                              "ru":  "Прокачка титанов"
+                          },
+    "SCRIPT_TITAN_MANUAL":  {
+                                "en":  "Select titans",
+                                "uk":  "Обрати титанів",
+                                "ru":  "Выбрать титанов"
+                            },
+    "SCRIPT_OPTION_SKINS":  {
+                                "en":  "Upgrade skins",
+                                "uk":  "Прокачувати облики",
+                                "ru":  "Улучшать облики"
+                            },
+    "SCRIPT_OPTION_ARTIFACTS":  {
+                                    "en":  "Upgrade artifacts",
+                                    "uk":  "Прокачувати артефакти",
+                                    "ru":  "Улучшать артефакты"
+                                },
+    "SCRIPT_TITAN_DEPTH":  {
+                               "en":  "Number of leading titans (0 = all)",
+                               "uk":  "Кількість провідних титанів (0 = усі)",
+                               "ru":  "Количество ведущих титанов (0 = все)"
+                           },
+    "SCRIPT_OPTION_ALLOWGOLD":  {
+                                    "en":  "Allow spending gold",
+                                    "uk":  "Дозволити витрачати золото",
+                                    "ru":  "Разрешить тратить золото"
+                                },
+    "SCRIPT_TITAN_ARTIFACT_0":  {
+                                    "en":  "Weapon",
+                                    "uk":  "Зброя",
+                                    "ru":  "Оружие"
+                                },
+    "SCRIPT_TITAN_ARTIFACT_1":  {
+                                    "en":  "Crown",
+                                    "uk":  "Корона",
+                                    "ru":  "Корона"
+                                },
+    "SCRIPT_TITAN_ARTIFACT_2":  {
+                                    "en":  "Seal",
+                                    "uk":  "Печатка",
+                                    "ru":  "Печать"
+                                },
+    "SCRIPT_HERO_MANUAL":  {
+                               "en":  "Select heroes",
+                               "uk":  "Обрати героїв",
+                               "ru":  "Выбрать героев"
+                           },
+    "SCRIPT_HERO_DEPTH":  {
+                              "en":  "Number of leading heroes (0 = all)",
+                              "uk":  "Кількість провідних героїв (0 = усі)",
+                              "ru":  "Количество ведущих героев (0 = все)"
+                          },
+    "SCRIPT_OPTION_BUYGEAR":  {
+                                  "en":  "Buy equipment",
+                                  "uk":  "Купувати спорядження",
+                                  "ru":  "Покупать снаряжение"
+                              },
+    "SCRIPT_OPTION_FARMGEAR":  {
+                                   "en":  "Farm equipment",
+                                   "uk":  "Фармити спорядження",
+                                   "ru":  "Фармить снаряжение"
+                               },
+    "SCRIPT_OPTION_FARMSOULS":  {
+                                    "en":  "Farm hero soul stones",
+                                    "uk":  "Фармити камені душ героїв",
+                                    "ru":  "Фармить камни душ героев"
+                                },
+    "SCRIPT_OPTION_EQUIPMENT":  {
+                                    "en":  "Upgrade equipment and rank",
+                                    "uk":  "Прокачувати спорядження та ранг",
+                                    "ru":  "Улучшать снаряжение и ранг"
+                                },
+    "SCRIPT_OPTION_GLYPHS":  {
+                                 "en":  "Upgrade glyphs",
+                                 "uk":  "Прокачувати символи",
+                                 "ru":  "Улучшать символы"
+                             },
+    "SCRIPT_OPTION_ROLEASCENSION":  {
+                                        "en":  "Upgrade hero classes",
+                                        "uk":  "Прокачувати класи героїв",
+                                        "ru":  "Улучшать классы героев"
+                                    },
+    "SCRIPT_OPTION_ALLOWENERGY":  {
+                                      "en":  "Allow spending energy",
+                                      "uk":  "Дозволити витрачати енергію",
+                                      "ru":  "Разрешить тратить энергию"
+                                  },
+    "SCRIPT_HERO_COLOR":  {
+                              "en":  "Rank",
+                              "uk":  "Ранг",
+                              "ru":  "Ранг"
+                          },
+    "SCRIPT_HERO_ARTIFACT_0":  {
+                                   "en":  "Weapon",
+                                   "uk":  "Зброя",
+                                   "ru":  "Оружие"
+                               },
+    "SCRIPT_HERO_ARTIFACT_1":  {
+                                   "en":  "Book",
+                                   "uk":  "Книга",
+                                   "ru":  "Книга"
+                               },
+    "SCRIPT_HERO_ARTIFACT_2":  {
+                                   "en":  "Ring",
+                                   "uk":  "Перстень",
+                                   "ru":  "Кольцо"
+                               },
+    "SCRIPT_TITAN_BUY_FRAGMENTS":  {
+                                       "en":  "Buy missing artifact fragments",
+                                       "uk":  "Купувати відсутні фрагменти артефактів",
+                                       "ru":  "Покупать недостающие фрагменты артефактов"
+                                   },
+    "SCRIPT_ASGARD_BATTLE":  {
+                                 "en":  "Asgard minion battle, node",
+                                 "uk":  "Бій з міньйоном, вузол",
+                                 "ru":  "Бой с миньоном, узел"
+                             },
+    "SCRIPT_ASGARD_WAIT":  {
+                               "en":  "Minion node / seconds remaining",
+                               "uk":  "Вузол міньйона / секунд залишилось",
+                               "ru":  "Узел миньона / секунд осталось"
+                           },
+    "SCRIPT_BATTLE_WAIT":  {
+                               "en":  "Battle / seconds remaining",
+                               "uk":  "Бій / секунд залишилось",
+                               "ru":  "Бой / секунд осталось"
+                           },
+    "SCRIPT_OPTION_STRONGFIRST":  {
+                                      "en":  "Attack minions with more teams first",
+                                      "uk":  "Спочатку атакувати міньйонів із більшою кількістю команд",
+                                      "ru":  "Сначала атаковать миньонов с большим количеством команд"
+                                  },
+    "SCRIPT_ASGARD_AUTO_TEAM":  {
+                                    "en":  "Automatically select heroes and pets",
+                                    "uk":  "Автоматично добирати героїв і петів",
+                                    "ru":  "Автоматически подбирать героев и питомцев"
+                                },
+    "SCRIPT_ASGARD_AUTO_INCOMPLETE":  {
+                                          "en":  "Not enough heroes or pets for these teams",
+                                          "uk":  "Недостатньо героїв або петів для цих команд",
+                                          "ru":  "Недостаточно героев или питомцев для этих команд"
+                                      },
+    "SCRIPT_OPTION_BREAKTHROUGH":  {
+                                       "en":  "Break through minions using attempts",
+                                       "uk":  "Пробивати міньйонів, витрачаючи спроби",
+                                       "ru":  "Пробивать миньонов, расходуя попытки"
+                                   },
+    "SCRIPT_OPTION_PROBENODES":  {
+                                     "en":  "Scout and cancel battles to compare minions",
+                                     "uk":  "Пробно запускати й скасовувати бої для порівняння міньйонів",
+                                     "ru":  "Пробно запускать и отменять бои для сравнения миньонов"
+                                 },
+    "SCRIPT_OPTION_ESTIMATEDAMAGE":  {
+                                         "en":  "Include damage when estimating points",
+                                         "uk":  "Враховувати шкоду під час оцінки пойнтів",
+                                         "ru":  "Учитывать урон при оценке пойнтов"
+                                     },
+    "SCRIPT_ASGARD_ESTIMATE":  {
+                                   "en":  "Node: average battle win chance / estimated points",
+                                   "uk":  "Вузол: середній шанс перемоги в боях / приблизні пойнти",
+                                   "ru":  "Узел: средний шанс победы в боях / примерные пойнты"
+                               },
+    "SCRIPT_ASGARD_ATTACK_DONE":  {
+                                      "en":  "Minion attack completed, node",
+                                      "uk":  "Атаку міньйона завершено, вузол",
+                                      "ru":  "Атака миньона завершена, узел"
+                                  },
+    "SCRIPT_GEAR_RAIDS": { "en": "Raids", "uk": "Рейдів", "ru": "Рейдов" },
+    "SCRIPT_SOUL_MODE_ALL": { "en": "All heroes", "uk": "Усі герої", "ru": "Все герои" },
+    "SCRIPT_SOUL_MODE_MAX": { "en": "Maximum stars (for exchange)", "uk": "Максимум зірок (для продажу)", "ru": "Максимум звёзд (для продажи)" },
+    "SCRIPT_SOUL_MODE_EVOLUTION": { "en": "Below maximum (for evolution)", "uk": "Без максимуму зірок (для еволюції)", "ru": "Без максимума звёзд (для эволюции)" },
+    "SCRIPT_SOUL_MODE_NONE": { "en": "Disabled", "uk": "Вимкнено", "ru": "Выключено" },
+    "SCRIPT_ASGARD_CANCEL_COUNT":  {
+                                       "en":  "Cancelled battles",
+                                       "uk":  "Скасовано боїв",
+                                       "ru":  "Отменено боёв"
+                                   }
 }

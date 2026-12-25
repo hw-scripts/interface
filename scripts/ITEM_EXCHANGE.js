@@ -4,7 +4,7 @@ async parameters => {
         const input = String(settings.itemReserves ?? '').trim();
         if (!/^\d+(?:\D+\d+){6}$/.test(input)) throw new Error('SCRIPT_EXCHANGE_INVALID_RESERVES');
         const reserves = input.split(/\D+/).map(Number);
-        const requested = Number(settings.targetActivity);
+        const requested = Number(settings.targetActivity ?? 0);
         if (!reserves.every(Number.isSafeInteger) || !Number.isSafeInteger(requested) || requested < 1)
             throw new Error('SCRIPT_EXCHANGE_INVALID_RESERVES');
         const items = theGame.lib?.inventoryItem;
@@ -14,7 +14,7 @@ async parameters => {
         const ActivityExchange = await Loader.loadClass('InterfaceActivityExchange');
         let inventory = await gameApi.call('inventoryGet');
         let clan = await gameApi.call('clanGetInfo');
-        let heroes = await getUnitData('hero');
+        const heroes = await getUnitData('hero');
         const initial = Number(clan?.stat?.todayItemsActivity);
         if (!Number.isFinite(initial)) throw new Error('SCRIPT_EXCHANGE_COUNTER');
         const target = Math.min(requested, Math.max(0, 2000 - initial));
@@ -27,12 +27,11 @@ async parameters => {
             await gameApi.call('clanItemsForActivity', { items: plan.items });
             changed();
             if (token.stopped) return;
-            inventory = await gameApi.call('inventoryGet');
             clan = await gameApi.call('clanGetInfo');
-            heroes = await getUnitData('hero');
             const next = Number(clan?.stat?.todayItemsActivity);
             if (!Number.isFinite(next) || next <= current) throw new Error('SCRIPT_EXCHANGE_COUNTER');
             current = next;
+            if (current - initial < target && current < 2000 && !token.stopped) inventory = await gameApi.call('inventoryGet');
             report('SCRIPT_EXCHANGE_PROGRESS', `${current - initial}/${target}`);
         }
         if (!token.stopped) report('SCRIPT_EXCHANGE_PROGRESS', `${current - initial}/${target}`);

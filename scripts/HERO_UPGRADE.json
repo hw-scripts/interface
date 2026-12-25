@@ -1,5 +1,22 @@
 {
-  "energyBudget": 0,
-  "reserveEnergy": 0,
-  "reserveGold": 0
+  "includeHeroArtifacts": true,
+  "includeAscension": true,
+  "buySoulsMode": "evolution",
+  "farmSoulsMode": "evolution",
+  "buyGear": true,
+  "farmGear": true,
+  "experience": true,
+  "equipment": true,
+  "skills": true,
+  "glyphs": true,
+  "ascension": true,
+  "roleAscension": true,
+  "titanGift": true,
+  "skins": true,
+  "artifacts": true,
+  "allowGold": false,
+  "allowEnergy": false,
+  "allowPurchase": false,
+  "mode": "balance",
+  "depth": 0
 }

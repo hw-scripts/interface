@@ -1,1 +1,5 @@
-{}
+{
+  "collectHallOfFame": true,
+  "collectTitanArena": true,
+  "runRaids": true
+}

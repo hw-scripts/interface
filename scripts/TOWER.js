@@ -3,25 +3,19 @@ async parameters => {
     async function tower(settings, report, token) {
         let info = await gameApi.call('towerGetInfo');
         if (!info?.floor) throw new Error('SCRIPT_TOWER_UNAVAILABLE');
-        if (!token.stopped && info.mayFullSkip && Number(info.teamLevel) === 130 && Number(info.floorNumber) === 1) {
+        if (token.stopped) return;
+        const alreadyFinished = Number(info.floorNumber) >= 50 && info.floorType === 'chest' &&
+            info.floor.chests.some(chest => chest.opened);
+        if (info.mayFullSkip && Number(info.teamLevel) === 130 && Number(info.floorNumber) === 1) {
             info = await gameApi.call('towerFullSkip', { isFree: true });
             if (token.stopped) return;
             if (!info?.floor) throw new Error('SCRIPT_TOWER_UNAVAILABLE');
             report('SCRIPT_TOWER_FAST_COLLECTED');
         }
-        const inventory = await gameApi.call('inventoryGet');
+        const inventory = settings.collectRewards || (!alreadyFinished && settings.buyBuffs)
+            ? await gameApi.call('inventoryGet') : null;
         let skulls = inventory?.coin?.[7] || 0;
-        let heroes, teams, favors;
-        if (settings.battles) {
-            heroes = Object.values(await getUnitData('hero')).sort((a, b) => b.power - a.power);
-            teams = await gameApi.call('teamGetAll');
-            favors = await gameApi.call('teamGetFavor');
-        }
-        let savedTeam;
-        try { savedTeam = JSON.parse(userStorage.get('tower:lastWinningTeam')); } catch {}
-        // A changed game selection takes precedence over our last automatic team.
-        const gameSelection = JSON.stringify([teams?.tower, favors?.tower]);
-        let preferred = savedTeam?.gameSelection === gameSelection ? savedTeam.heroes : teams?.tower;
+        let heroes, teams, favors, gameSelection, preferred;
         const update = response => {
             skulls += (response?.reward?.coin?.[7] || 0) + (response?.skullReward?.coin?.[7] || 0);
             info = response?.tower || response;
@@ -62,6 +56,18 @@ async parameters => {
                 }
                 if (info.floor.state != 2) {
                     if (!settings.battles) return 'SCRIPT_TOWER_NEEDS_BATTLE';
+                    if (!heroes) {
+                        heroes = Object.values(await getUnitData('hero')).sort((a, b) => b.power - a.power);
+                        if (token.stopped) return;
+                        teams = await gameApi.call('teamGetAll');
+                        if (token.stopped) return;
+                        favors = await gameApi.call('teamGetFavor');
+                        if (token.stopped) return;
+                        let savedTeam;
+                        try { savedTeam = JSON.parse(userStorage.get('tower:lastWinningTeam')); } catch {}
+                        gameSelection = JSON.stringify([teams?.tower, favors?.tower]);
+                        preferred = savedTeam?.gameSelection === gameSelection ? savedTeam.heroes : teams?.tower;
+                    }
                     const living = heroes.filter(hero => {
                         const state = info.states?.heroes?.[hero.id];
                         return !state?.isDead && !(state?.hp != null && Number(state.hp) <= 0);
@@ -122,8 +128,12 @@ async parameters => {
                     }
                     const { lineup, calculated, started } = accepted;
                     const end = started + calculated.waitSeconds * 1000;
-                    while (!token.stopped && performance.now() < end)
+                    let shown;
+                    while (!token.stopped && performance.now() < end) {
+                        const seconds = Math.ceil((end - performance.now()) / 1000);
+                        if (seconds !== shown) { report('SCRIPT_BATTLE_WAIT', `${floor}: ${seconds}`); shown = seconds; }
                         await new Promise(resolve => setTimeout(resolve, Math.min(250, end - performance.now())));
+                    }
                     if (token.stopped) return;
                     const result = await gameApi.call('towerEndBattle', { result: calculated.result, progress: calculated.progress });
                     preferred = lineup;
@@ -136,8 +146,7 @@ async parameters => {
         }
         if (!finished && !token.stopped) throw new Error('SCRIPT_TOWER_LIMIT');
         if (settings.collectRewards && !token.stopped) {
-            // Refresh points after opening the last chest.
-            info = await gameApi.call('towerGetInfo');
+            if (!alreadyFinished) info = await gameApi.call('towerGetInfo');
             const points = Object.keys(info.pointRewards || {}).filter(point => Number(point) <= Number(info.points) && !info.pointRewards[point]);
             if (points.length) await gameApi.call('tower_farmPointRewards', { points });
             if (skulls > 0) await gameApi.call('tower_farmSkullReward');

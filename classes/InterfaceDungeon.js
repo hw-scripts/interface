@@ -77,7 +77,7 @@ class InterfaceDungeon {
     }
 
     async run(settings, report, token) {
-        const target = Number(settings.targetTitanite);
+        const target = Number(settings.targetTitanite ?? 0);
         if (!Number.isSafeInteger(target) || target < 1) throw new Error('SCRIPT_DUNGEON_INVALID_TARGET');
         await this.collectCards(report, token);
         if (token.stopped) return;

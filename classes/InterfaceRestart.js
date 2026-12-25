@@ -92,7 +92,7 @@ class InterfaceRestart {
         if (this.#resetting) return;
         this.#resetting = true;
         try {
-            try { this.#onReset(reason, block); }
+            try { await this.#onReset(reason, block); }
             catch (error) { console.error('Unable to record restart:', error); }
             this.#stop();
             if (!this.#storage.flush() && this.#waitForStorage && !await this.#waitForStorage()) return;

@@ -29,17 +29,39 @@ class InterfaceGameUnit {
     // Return a snapshot so callers cannot silently change cached game state.
     get properties() { return structuredClone(this.#properties); }
 
+    isFullyUpgraded() { return false; }
+
+    hasMaxLevel(teamLevel, library) {
+        const level = Number(this.#properties.level);
+        if (!Number.isSafeInteger(teamLevel) || teamLevel <= 0 || !Number.isSafeInteger(level)) return false;
+        const levels = Object.keys(library?.level?.[this.kind] ?? {}).map(Number).filter(Number.isSafeInteger);
+        const maximum = levels.length ? Math.min(teamLevel, Math.max(...levels)) : teamLevel;
+        return level >= maximum;
+    }
+
+    skinsMaxed(library) {
+        const skins = this.#properties.skins;
+        if (!skins || typeof skins !== 'object' || !Object.keys(skins).length) return false;
+        return Object.entries(skins).every(([id, value]) => {
+            const level = Number(value), levels = library?.skin?.[id]?.statData?.levels;
+            return Number.isSafeInteger(level) && level >= 0 && levels &&
+                (level === 0 || levels[level] != null) && levels[level + 1] == null;
+        });
+    }
+
+    callGame(method, args) { return this.#api.call(method, args); }
+
     update(properties, sources = null) {
         const next = InterfaceGameUnit.snapshot(properties);
         if (next.id !== this.id) throw new RangeError('Cannot change unit ID');
         if (sources) {
             if (!sources.api || typeof sources.api.call !== 'function' || !sources.assets || typeof sources.assets.getUnitIconUrl !== 'function')
                 throw new TypeError('Game API and asset provider are required');
+            if (this.#assets !== sources.assets) this.#image = undefined;
             this.#api = sources.api;
             this.#assets = sources.assets;
         }
         this.#properties = next;
-        this.#image = undefined;
         this.#revision++;
         return this;
     }
@@ -74,16 +96,181 @@ class InterfaceGameUnit {
 class InterfaceHero extends InterfaceGameUnit {
     static kind = 'hero';
     static readMethod = 'heroGetAll';
+
+    isFullyUpgraded(library, teamLevel) {
+        const state = this.properties;
+        if (!this.hasMaxLevel(teamLevel, library) || Number(state.level) >= 20 && !this.skinsMaxed(library)) return false;
+        const colors = library?.hero?.[this.id]?.color;
+        const items = colors?.[state.color]?.items;
+        if (!Array.isArray(items) || !state.slots || typeof state.slots !== 'object') return false;
+        for (let slot = 0; slot < items.length; slot++) {
+            const gear = library?.inventoryItem?.gear?.[items[slot]];
+            if (!gear || !Number.isFinite(Number(gear.heroLevel))) return false;
+            if (!Object.hasOwn(state.slots, slot) && Number(gear.heroLevel) <= Number(state.level)) return false;
+        }
+        if (items.every((_, slot) => Object.hasOwn(state.slots, slot)) && colors[Number(state.color) + 1]) return false;
+        if (!state.skills || typeof state.skills !== 'object' || !library?.skill) return false;
+        for (const [id, value] of Object.entries(state.skills)) {
+            if (!library.skill[id]) return false;
+            const tier = Number(library.skill[id].tier), level = Number(value);
+            if (!Number.isInteger(tier) || tier < 1 || tier > 4) continue;
+            if (!Number.isInteger(level) || level < 0) return false;
+            if (Number(state.color) >= [1, 2, 4, 7][tier - 1] &&
+                level < Math.max(0, Number(state.level) - [0, 0, 20, 40][tier - 1])) return false;
+        }
+        const runeLevels = library?.rune?.level, tiers = library?.rune?.tier;
+        if (!Array.isArray(runeLevels) || !Array.isArray(tiers) || !state.runes) return false;
+        const maximum = Number(runeLevels.filter(level => Number(level.heroLevel) <= Number(state.level)).at(-1)?.enchantValue);
+        if (!Number.isFinite(maximum)) return false;
+        for (const tier of tiers) {
+            if (Number(state.color) < Number(tier.color)) continue;
+            const value = Number(state.runes[tier.id]);
+            if (!Number.isFinite(value) || value < maximum) return false;
+        }
+        const gift = Number(state.titanGiftLevel);
+        if (!Number.isSafeInteger(gift) || gift < 0 || !library?.titanGift || library.titanGift[gift + 1]) return false;
+        const artifacts = state.artifacts;
+        const ids = library?.hero?.[this.id]?.artifacts;
+        if (Number(state.level) >= 20 && (!artifacts || !Array.isArray(ids))) return false;
+        for (let slot = 0; Number(state.level) >= 20 && slot < ids.length; slot++) {
+            const definition = library?.artifact?.id?.[ids[slot]];
+            const type = library?.artifact?.type?.[definition?.type];
+            if (!type) return false;
+            if (Number(state.level) < Number(type.minHeroLevel)) continue;
+            const artifact = artifacts[slot];
+            if (!artifact || Number(artifact.star) <= 0) return false;
+            const levels = type.levels;
+            const level = Number(artifact.level);
+            if (!levels || !Number.isSafeInteger(level) || level < 0 || levels[level + 1]) return false;
+        }
+        if (!library?.heroAscension?.id || !library?.heroAscension?.node) return false;
+        const ascension = library.heroAscension.id[this.id];
+        if (ascension) {
+            if (!Array.isArray(ascension.nodes) || !Array.isArray(ascension.graphData)) return false;
+            for (const rank of ascension.nodes) {
+                if (Number(state.color) < Number(rank.minHeroColor)) continue;
+                const unlocked = state.ascensions?.[rank.rank] ?? [];
+                const graph = ascension.graphData.find(item => Number(item.rank) === Number(rank.rank));
+                if (!Array.isArray(unlocked) || !Array.isArray(rank.nodes) || !Array.isArray(graph?.nodeParents)) return false;
+                for (let i = 0; i < rank.nodes.length; i++) {
+                    const node = library.heroAscension.node[rank.nodes[i]], parent = graph.nodeParents[i];
+                    if (!node || !Number.isInteger(parent)) return false;
+                    if (!node.isEmptySkillNode && !node.unlockRequirement && node.cost && !unlocked.includes(i) &&
+                        (parent < 0 || unlocked.includes(parent))) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    async evolve() {
+        return this.callGame('heroEvolve', { heroId: this.id });
+    }
+
+    async insertItem(slot) {
+        return this.callGame('heroInsertItem', { heroId: this.id, slot });
+    }
+
+    async promote() {
+        return this.callGame('heroPromote', { heroId: this.id });
+    }
+
+    async enchantRune(tier, items) {
+        return this.callGame('heroEnchantRune', { heroId: this.id, tier, items });
+    }
+
+    async evolveArtifact(slotId) {
+        return this.callGame('heroArtifactEvolve', { heroId: this.id, slotId });
+    }
+
+    async unlockAscension(nodeIndex, ascensionRank) {
+        return this.callGame('heroAscension_unlock', { heroId: this.id, nodeIndex, ascensionRank });
+    }
 }
 
 class InterfaceTitan extends InterfaceGameUnit {
     static kind = 'titan';
     static readMethod = 'titanGetAll';
+
+    isFullyUpgraded(library, teamLevel) {
+        if (!this.hasMaxLevel(teamLevel, library) || !this.skinsMaxed(library)) return false;
+        const state = this.properties, ids = library?.titan?.[this.id]?.artifacts;
+        if (!state.artifacts || !Array.isArray(ids)) return false;
+        for (let slot = 0; slot < ids.length; slot++) {
+            const artifact = state.artifacts[slot];
+            if (!artifact || !Number.isSafeInteger(Number(artifact.star))) return false;
+            if (Number(artifact.star) <= 0) continue;
+            const definition = library?.titanArtifact?.id?.[ids[slot]];
+            const levels = library?.titanArtifact?.type?.[definition?.type]?.levels;
+            const level = Number(artifact.level);
+            if (!levels || !Number.isSafeInteger(level) || level < 0 || levels[level + 1]) return false;
+        }
+        return true;
+    }
+
+    async addExperience(amount) {
+        return this.callGame('consumableUseTitanXp', { titanId: this.id, libId: 20, amount });
+    }
+
+    async upgradeSkin(skinId) {
+        return this.callGame('titanSkinUpgrade', { titanId: this.id, skinId, paid: false });
+    }
+
+    async evolve() {
+        return this.callGame('titanEvolve', { titanId: this.id });
+    }
+
+    async upgradeArtifact(slotId) {
+        return this.callGame('titanArtifactLevelUp', { titanId: this.id, slotId });
+    }
+
+    async evolveArtifact(slotId) {
+        return this.callGame('titanArtifactEvolve', { titanId: this.id, slotId });
+    }
 }
 
 class InterfacePet extends InterfaceGameUnit {
     static kind = 'pet';
     static readMethod = 'pet_getAll';
+
+    isFullyUpgraded(library, teamLevel) {
+        if (!this.hasMaxLevel(teamLevel, library)) return false;
+        const state = this.properties, colors = library?.hero?.[this.id]?.color;
+        const items = colors?.[state.color]?.items, gear = library?.inventoryItem?.petGear;
+        if (!Array.isArray(items) || !items.length || !gear || !state.slots || typeof state.slots !== 'object') return false;
+        let readyToPromote = true;
+        for (let slot = 0; slot < items.length; slot++) {
+            const item = gear[items[slot]], costs = item?.levels2?.consumableCost;
+            if (!item || !Array.isArray(costs) || !Number.isFinite(Number(item.petLevel))) return false;
+            const value = Number(state.slots[slot]);
+            const complete = Object.hasOwn(state.slots, slot) && Number.isSafeInteger(value) && value >= costs.length + 1;
+            if (!complete) {
+                readyToPromote = false;
+                if (Number(state.level) >= Number(item.petLevel)) return false;
+            }
+        }
+        return !(readyToPromote && colors[Number(state.color) + 1]);
+    }
+
+    async addExperience(amount) {
+        return this.callGame('consumableUsePetXp', { petId: this.id, libId: 85, amount });
+    }
+
+    async insertStone(slot, useUnlock) {
+        return this.callGame('pet_insertItem', { petId: this.id, slot, useUnlock });
+    }
+
+    async upgradeStone(slot) {
+        return this.callGame('pet_levelUpItem', { petId: this.id, slot, paid: false });
+    }
+
+    async promote() {
+        return this.callGame('pet_promote', { petId: this.id });
+    }
+
+    async evolve() {
+        return this.callGame('pet_evolve', { petId: this.id });
+    }
 }
 
 class InterfaceCollection extends Array {

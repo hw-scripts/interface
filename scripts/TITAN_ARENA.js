@@ -1,8 +1,13 @@
 async parameters => {
-    const { report, token, changed } = parameters;
-    const TitanScripts = await Loader.loadClass('InterfaceTitanScripts');
-    const Calculator = await Loader.loadClass('InterfaceBattleCalculator');
-    const engine = { api: gameApi, battleCalculator: new Calculator(theGame), mutationRevision: 0,
-        changed() { this.mutationRevision++; changed(); } };
-    return new TitanScripts(engine).titanArena(parameters, report, token);
+    const { changed } = parameters;
+    const TitanArena = await Loader.loadClass('InterfaceTitanArena');
+    const Rewards = await Loader.loadClass('InterfaceRewards');
+    const rewards = new Rewards({ api: gameApi, changed,
+        revision: method => memoryStorage.revisions.get(method) ?? 0 });
+    rewards.settings = parameters;
+    const engine = { rewards, api: gameApi, changed, calculator: async () => {
+        const Calculator = await Loader.loadClass('InterfaceBattleCalculator');
+        return new Calculator(theGame);
+    } };
+    return new TitanArena(engine).run(parameters);
 }

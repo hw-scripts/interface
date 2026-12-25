@@ -24,7 +24,7 @@ async parameters => {
                 if (box.choice && !box.choices) throw new Error('SCRIPT_LIBRARY_NOT_READY');
                 let allocation = null;
                 if (box.choice) {
-                    const currentInventory = await gameApi.call('inventoryGet');
+                    const currentInventory = opened === beforePass ? inventory : await gameApi.call('inventoryGet');
                     if (token.stopped) return;
                     if (!currentInventory?.consumable) throw new Error('SCRIPT_API_ERROR');
                     const categories = { fragmentHero: 'hero', fragmentTitan: 'titan', fragmentPet: 'pet', ascensionGear: 'hero' };

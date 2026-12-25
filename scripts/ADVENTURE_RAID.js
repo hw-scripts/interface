@@ -1,5 +1,5 @@
 async ({ limit, report, token, changed }) => {
-    const maximum = Number(limit);
+    const maximum = Number(limit ?? 0);
     if (!Number.isSafeInteger(maximum) || maximum < 0) throw new Error('SCRIPT_RESOURCE_INVALID_LIMIT');
     const user = await gameApi.call('userGetInfo');
     if (token.stopped) return;

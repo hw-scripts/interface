@@ -3,6 +3,8 @@ async parameters => {
     async function expeditions(settings, report, token) {
         const slots = theGame.lib?.expedition?.slot;
         if (!slots) throw new Error('SCRIPT_LIBRARY_NOT_READY');
+        if (token.stopped || (!settings.collect && !settings.send)) return;
+        let collected = false;
         let expeditions = await gameApi.call('expeditionGet');
         if (settings.collect) {
             for (const expedition of Object.values(expeditions)) {
@@ -10,24 +12,24 @@ async parameters => {
                 if (slots[expedition.slotId]?.type === 'video') continue;
                 if (expedition.status == 2 && expedition.endTime && Date.now() / 1000 > expedition.endTime) {
                     await gameApi.call('expeditionFarm', { expeditionId: expedition.id });
+                    collected = true;
                     changed();
                     report('SCRIPT_EXPEDITION_COLLECTED', expedition.id);
                 }
             }
         }
-        if (token.stopped) return;
         if (!settings.send || token.stopped) return;
-        // Refresh after collecting so heroes and newly available expeditions are current.
-        expeditions = await gameApi.call('expeditionGet');
+        if (collected) expeditions = await gameApi.call('expeditionGet');
+        const pending = Object.values(expeditions).filter(e => e.status == 1 &&
+            slots[e.slotId] && slots[e.slotId].type !== 'video');
+        if (token.stopped || !pending.length) return;
         const heroes = await getUnitData('hero');
         const used = new Set(Object.values(expeditions).filter(e => e.status != 1).flatMap(e => e.heroes || []));
         let available = Object.values(heroes).filter(hero => hero.power > 0 && !used.has(hero.id))
             .map(hero => ({ id: hero.id, power: hero.power * (hero.id == 63 && hero.color >= 16 ? 3 : 1) }))
             .sort((a, b) => a.power - b.power);
-        for (const expedition of Object.values(expeditions).filter(e => e.status == 1)
-            .sort((a, b) => b.power - a.power)) {
+        for (const expedition of pending.sort((a, b) => b.power - a.power)) {
             if (token.stopped) return;
-            if (!slots[expedition.slotId] || slots[expedition.slotId].type === 'video') continue;
             const selected = [];
             for (let count = 0; count < 5; count++) {
                 const sum = selected.reduce((total, hero) => total + hero.power, 0);

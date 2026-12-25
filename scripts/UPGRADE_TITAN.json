@@ -1,0 +1,11 @@
+{
+  "includeTitanSummons": true,
+  "includeTitanArtifacts": true,
+  "experience": true,
+  "skins": true,
+  "artifacts": true,
+  "allowGold": false,
+  "allowPurchase": false,
+  "mode": "balance",
+  "depth": 0
+}

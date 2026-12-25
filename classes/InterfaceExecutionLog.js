@@ -1,19 +1,19 @@
 class InterfaceExecutionLog {
     static #unresolvedMethods = new Set([
-        'bossRaid', 'registration', 'subscriptionFarm', 'newYearGiftOpen', 'adventure_raid', 'consumableUseHeroXp', 'clanRaid_endNodeBattle',
+        'subscriptionFarm', 'newYearGiftOpen', 'adventure_raid',
         'adventure_endBattle', 'adventureSolo_endBattle', 'adventure_turnCollectBuff', 'adventureSolo_turnCollectBuff',
-        'titanArenaEndRaid', 'titanArenaEndBattle', 'titanArenaCompleteTier', 'dungeonSaveProgress', 'heroTalent_farmReward',
-        'missionRaid', 'missionEnd', 'epicBrawl_farmWinStreak'
+        'titanArenaEndBattle', 'heroTalent_farmReward',
+        'missionEnd'
     ]);
     static #rewardMethods = new Set([
         'titanArtifactChestOpen', 'pet_chestOpen', 'ascensionChest_open', 'titanUseSummonCircle',
         'artifactChestOpen', 'bossOpenChest', 'towerFullSkip', 'towerEndBattle', 'towerNextChest',
         'towerSkipFloor', 'towerNextFloor', 'towerOpenChest', 'zeppelinGiftFarm', 'grandFarmCoins',
-        'clan_prestigeFarmAllRewards', 'expeditionFarm', 'inventoryExchangeStones', 'inventoryExchangeTitanStones',
+        'clan_prestigeFarmAllRewards', 'expeditionFarm', 'inventoryExchangeStones', 'inventoryExchangeTitanStones', 'titanSkinUpgrade',
         'quest_farmNonClan', 'quest_questsFarm', 'mailFarm', 'consumableUseLootBox',
-        'titanArenaFarmDailyReward', 'questFarm', 'tower_farmPointRewards', 'tower_farmSkullReward',
+        'titanArenaFarmDailyReward', 'hallOfFameFarmTrophyReward', 'questFarm', 'tower_farmPointRewards', 'tower_farmSkullReward',
         'heroTitanGiftDrop', 'dailyBonusFarm', 'specialOffer_farmReward', 'battlePass_farmReward',
-        'offerFarmReward', 'shopBuy', 'powerTournament_dailyFarm', 'gacha_refill', 'gacha_farmOpenings', 'gacha_open', 'saleShowcase_farmReward', 'dungeonEndBattle', 'epicBrawl_endBattle'
+        'offerFarmReward', 'shopBuy', 'powerTournament_dailyFarm', 'gacha_refill', 'gacha_farmOpenings', 'gacha_open', 'saleShowcase_farmReward', 'dungeonEndBattle', 'dungeonSaveProgress', 'bossRaid', 'consumableUseHeroXp', 'epicBrawl_farmWinStreak', 'epicBrawl_endBattle', 'titanArenaEndRaid', 'titanArenaCompleteTier', 'clanRaid_endNodeBattle', 'missionRaid'
     ]);
     #storage;
     #days = new Map();
@@ -55,8 +55,13 @@ class InterfaceExecutionLog {
     // Форми відповідей підтверджені відповідними HAR; інші методи не вгадуються.
     static rewards(method, response) {
         let rewards;
-        if (method === 'grandFarmCoins' && Array.isArray(response?.reward) && response.reward.length === 0 && response.grandCoin != null &&
+        if (method === 'missionRaid' && response && typeof response === 'object' && !Array.isArray(response) &&
+            Object.keys(response).some(key => /^\d+$/.test(key)) && Object.keys(response).every(key => /^\d+$/.test(key) || key === 'raid'))
+            rewards = Object.values(response);
+        else if (method === 'grandFarmCoins' && Array.isArray(response?.reward) && response.reward.length === 0 && response.grandCoin != null &&
             Number.isFinite(Number(response.grandCoin)) && Number(response.grandCoin) >= 0 && Number(response.grandCoin) < 1)
+            rewards = [];
+        else if (method === 'gacha_refill' && response === null)
             rewards = [];
         else if (method === 'powerTournament_dailyFarm' && response?.success === true && response.reward === null)
             rewards = [];
@@ -68,6 +73,23 @@ class InterfaceExecutionLog {
         else if (method === 'epicBrawl_endBattle' && typeof response?.result?.win === 'boolean' &&
             response.result.reward && typeof response.result.reward === 'object' && !Array.isArray(response.result.reward))
             rewards = [response.result.reward];
+        else if (method === 'titanArenaEndRaid' && response?.results && typeof response.results === 'object' &&
+            !Array.isArray(response.results) && Object.keys(response.results).length &&
+            Object.values(response.results).every(result => result?.reward && typeof result.reward === 'object' &&
+                (!Array.isArray(result.reward) || result.reward.length === 0)))
+            rewards = Object.values(response.results).flatMap(result => Array.isArray(result.reward) ? [] : [result.reward]);
+        else if (method === 'clanRaid_endNodeBattle' && typeof response?.win === 'boolean' &&
+            typeof response.points === 'number' && Number.isFinite(response.points) && response.points >= 0 && response.reward &&
+            typeof response.reward === 'object' && (!Array.isArray(response.reward) || response.reward.length === 0))
+            rewards = Array.isArray(response.reward) ? [] : [response.reward];
+        else if (method === 'titanArenaCompleteTier' && response?.tierReward &&
+            typeof response.tierReward === 'object' && !Array.isArray(response.tierReward)) rewards = [response.tierReward];
+        else if (method === 'bossRaid' && response?.everyWinReward && typeof response.everyWinReward === 'object' && !Array.isArray(response.everyWinReward))
+            rewards = [response.everyWinReward];
+        else if (method === 'consumableUseHeroXp' && response?.heroXp && typeof response.heroXp === 'object' && !Array.isArray(response.heroXp))
+            rewards = [{ heroXp: response.heroXp }];
+        else if (method === 'epicBrawl_farmWinStreak' && response && typeof response === 'object' && !Array.isArray(response))
+            rewards = [response];
         else if (method === 'titanArtifactChestOpen' && Array.isArray(response?.reward)) rewards = response.reward;
         else if (method === 'powerTournament_dailyFarm' && response?.success === true && response.reward &&
             typeof response.reward === 'object' && !Array.isArray(response.reward)) rewards = [response.reward];
@@ -87,13 +109,13 @@ class InterfaceExecutionLog {
             rewards = [response.reward, response.skullReward].filter(value =>
                 value && typeof value === 'object' && !Array.isArray(value));
         }
-        else if (['dungeonEndBattle', 'towerOpenChest', 'zeppelinGiftFarm', 'grandFarmCoins', 'clan_prestigeFarmAllRewards', 'expeditionFarm',
-            'inventoryExchangeStones', 'inventoryExchangeTitanStones'].includes(method) && response?.reward &&
+        else if (['dungeonEndBattle', 'dungeonSaveProgress', 'towerOpenChest', 'zeppelinGiftFarm', 'grandFarmCoins', 'clan_prestigeFarmAllRewards', 'expeditionFarm',
+            'inventoryExchangeStones', 'inventoryExchangeTitanStones', 'titanSkinUpgrade'].includes(method) && response?.reward &&
             typeof response.reward === 'object' && !Array.isArray(response.reward)) rewards = [response.reward];
         else if (['quest_farmNonClan', 'quest_questsFarm'].includes(method) && Array.isArray(response)) rewards = response;
         else if (['mailFarm', 'consumableUseLootBox', 'titanArenaFarmDailyReward'].includes(method) &&
             response && typeof response === 'object' && !Array.isArray(response)) rewards = Object.values(response);
-        else if (['questFarm', 'tower_farmPointRewards', 'tower_farmSkullReward', 'heroTitanGiftDrop',
+        else if (['questFarm', 'hallOfFameFarmTrophyReward', 'tower_farmPointRewards', 'tower_farmSkullReward', 'heroTitanGiftDrop',
             'dailyBonusFarm', 'specialOffer_farmReward', 'battlePass_farmReward', 'offerFarmReward', 'shopBuy', 'gacha_refill'].includes(method) &&
             response && typeof response === 'object' && !Array.isArray(response)) rewards = [response];
         else return null;
@@ -128,26 +150,29 @@ class InterfaceExecutionLog {
             async call(method, ...args) {
                 const onReward = getRecorder();
                 const response = await api.call(method, ...args);
+                if (method === 'titanArenaFarmDailyReward' && response === undefined) return;
                 try {
                     const rewards = InterfaceExecutionLog.rewards(method, response);
+                    if (onReward && rewards !== null && method === 'titanArenaEndRaid')
+                        await onReward({ raids: 1 });
+                    if (onReward && rewards !== null && method === 'titanArenaCompleteTier')
+                        await onReward({ tiers: 1 });
                     if (onReward && method === 'epicBrawl_endBattle' && rewards !== null)
                         await onReward({ [response.result.win ? 'wins' : 'losses']: 1 });
+                    if (onReward && method === 'clanRaid_endNodeBattle' && rewards !== null)
+                        await onReward({ points: Number(response.points), [response.win ? 'wins' : 'losses']: 1 });
                     const floor = Number(response?.dungeon?.floorNumber);
+                    const hasFloor = Number.isSafeInteger(floor) && floor > 0;
                     const dungeonBattle = method === 'dungeonEndBattle' && rewards !== null &&
-                        Number.isSafeInteger(floor) && floor > 0;
+                        (hasFloor || response?.states && typeof response.states === 'object' && !Array.isArray(response.states));
                     if (onReward && dungeonBattle) {
                         await onReward({ ...rewards, actions: 1 });
-                        await onReward(null, { method: 'dungeonFloor', response: floor });
+                        if (hasFloor) await onReward(null, { method: 'dungeonFloor', response: floor });
                     } else if (onReward && rewards && Object.keys(rewards).length) await onReward(rewards);
-                    if (onReward && method === 'titanArenaGetStatus') {
-                        const state = response && typeof response === 'object' ? {
-                            status: response.status ?? null, tier: response.tier ?? null, canRaid: response.canRaid ?? null,
-                            ...(response.rivals && typeof response.rivals === 'object' && !Array.isArray(response.rivals)
-                                ? { rivals: Object.fromEntries(Object.entries(response.rivals).map(([id, rival]) => [id, rival?.attackScore ?? null])) }
-                                : {})
-                        } : response;
-                        await onReward(null, { method, response: state });
-                    }
+                    if (onReward && method === 'titanArenaGetStatus' && (!response || typeof response !== 'object' || !response.status))
+                        await onReward(null, { method, response });
+                    if (onReward && method === 'registration' && !(typeof response?.isNewUser === 'boolean' && response?.userId != null))
+                        await onReward(null, { method, response });
                     if (onReward && (method === 'dungeonEndBattle' && !dungeonBattle || InterfaceExecutionLog.#unresolvedMethods.has(method) ||
                         (InterfaceExecutionLog.#rewardMethods.has(method) && rewards === null)) &&
                         !(method === 'powerTournament_dailyFarm' && response?.success !== true))
